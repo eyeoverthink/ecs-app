@@ -1,72 +1,72 @@
 1
-00:00:04,600 --> 00:00:11,380
+00:00:04,600 --> 00:00:11,780
 ECS App Studio: a local-first full-stack runtime & MCP control plane for AI agents.
 
 2
-00:00:12,400 --> 00:00:20,280
+00:00:12,150 --> 00:00:20,290
 AI-built apps die in chat sandboxes and temp folders: no storage, no auth, no security boundary.
 
 3
-00:00:21,300 --> 00:00:29,740
+00:00:20,660 --> 00:00:29,520
 One command: npx @eyeoverthink/ecs-app starts the real Node backend on 127.0.0.1:4173.
 
 4
-00:00:30,750 --> 00:00:37,350
+00:00:29,900 --> 00:00:37,350
 Live local Node runtime (not the offline preview). 6 live-toggleable ECS components.
 
 5
-00:00:38,800 --> 00:00:44,150
+00:00:38,800 --> 00:00:44,780
 Everything is an entity with components. Save the landing-hero page entity.
 
 6
-00:00:45,800 --> 00:00:51,460
+00:00:44,880 --> 00:00:54,270
 Written to .ecs-app/world.json on disk; the mutation mints an Ed25519 SVA-ER/1 receipt: verified.
 
 7
-00:00:53,100 --> 00:01:00,540
+00:00:54,370 --> 00:01:01,850
 Tab 2: Security & Auth. Sample text with a FAKE sk-ant- API key and an email.
 
 8
-00:01:02,180 --> 00:01:13,110
+00:01:01,950 --> 00:01:13,680
 Seal & Scan: key → ⟦SECRET_1⟧, email → ⟦EMAIL_1⟧. audit clean: true, injection score 0, receipt verified.
 
 9
-00:01:14,760 --> 00:01:22,350
+00:01:13,780 --> 00:01:22,950
 Salted scrypt auth: sign in as designer → session token issued, role: admin.
 
 10
-00:01:24,800 --> 00:01:29,870
+00:01:24,800 --> 00:01:29,970
 Tab 3: sandboxed workspace. Lists files inside the project root only (.ecs-app store).
 
 11
-00:01:30,590 --> 00:01:39,620
+00:01:30,790 --> 00:01:39,640
 Export: a portable ECS-APP/1 snapshot with public key, 6 components, entities, receipt count.
 
 12
-00:01:40,330 --> 00:01:48,560
+00:01:40,460 --> 00:01:48,150
 Tab 4: the in-app Help Agent reads live ECS state. Ask: how do I connect over MCP?
 
 13
-00:01:49,280 --> 00:01:58,370
+00:01:48,970 --> 00:01:59,130
 Answer from the live runtime: MCP ENABLED, 5 tools (ecs_list_entities … ecs_help).
 
 14
-00:01:59,080 --> 00:02:06,850
+00:01:59,950 --> 00:02:06,850
 MCP client config: one server entry running npx -y @eyeoverthink/ecs-app mcp.
 
 15
-00:02:08,800 --> 00:02:20,620
+00:02:08,800 --> 00:02:22,370
 npm test: 4 tests (persistence, scrypt auth + ../ traversal, split-token sealing, HTTP server + MCP). 4/4 pass.
 
 16
-00:02:22,120 --> 00:02:27,250
+00:02:22,520 --> 00:02:28,330
 npm audit signatures: 2 packages, verified registry signatures + verified attestations.
 
 17
-00:02:28,750 --> 00:02:37,370
+00:02:28,480 --> 00:02:38,410
 npmjs.com: v1.0.1 provenance, built and signed on GitHub Actions from commit 7143c8d.
 
 18
-00:02:38,870 --> 00:02:43,850
+00:02:38,550 --> 00:02:44,150
 ECS App Studio: one command, and your AI-built app gets a permanent home.
 

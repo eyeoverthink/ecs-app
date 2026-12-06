@@ -1,0 +1,46 @@
+AI / tools log: "ECS App Studio" demo video narration (re-voiced Dec 5, 2026)
+
+SYNTHETIC VOICE DISCLOSURE: The narration is AI-generated speech in "vaughn-one", Vaughn Scott's own cloned voice
+profile (id 76d0e991). It was made with VoiceStudio 0.5.8 (OmniVoice engine; the API reports 0.5.8) running locally on
+DESKTOP-ACTID8C at http://127.0.0.1:3900/v1/audio/speech (model=omnivoice, num_step=32, seed 7, language=en, wav out;
+retakes used seeds 11 or 23, listed below). One clip per caption line, placed with no overlapping speech.
+The earlier Piper TTS (en_US-ryan-high) version is kept locally as *-piper.mp4 and is not used in this video.
+No AI-generated people, no AI-generated video, and no generative image models. The pictures are real screen recordings.
+
+Voice choice: vaughn-one and vaughn-two were both tested on 5 ECS lines (faster-whisper medium.en). Clarity was a tie
+(vaughn-one misheard 'disk' and 'sealing' once; vaughn-two misheard 'injection' and 'ECS app'); vaughn-one was picked
+because it is Vaughn's main narrator voice from earlier videos and speaks slightly faster, so it needed less time-stretch.
+
+TTS-input respellings (captions keep the correct spelling): acronyms dotted (E.C.S., M.C.P., A.I., N.P.M., S.V.A. ...),
+Ed25519 -> "Ed two-five-five-one-nine", EACCES -> "E-access", JSON-RPC -> "JSON R.P.C.", scrypt -> "ess-crypt",
+QEMU -> "kee-mew", SHA-256 -> "S.H.A. two fifty-six", eyeoverthink -> "eye-over-think", Rovo -> "Roe-voh" (SVA retakes), codelab -> "code-lab".
+Retakes (new seed) for lines whisper flagged: s2b (an extra "All right" and a dropped "slash world"), s3d ("upsurge"; respelled "up-sert"), s4a, s4d ("AI build tab"; respelled "A.I.-built"). Spoken wording of s2b and s4c was tightened to fit the slot.
+
+Voice post-processing (box): edge-silence trim (-45 dBFS, 40/60 ms pads), soxr resample 24k->48k, 70 Hz high-pass,
+ffmpeg rubberband time-stretch (formant preserved) only where a segment's lines did not fit their slot: seg 1: x1.0, seg 2: x1.055, seg 3: x1.0, seg 4: x1.0
+(cap x1.08), per-clip loudness match (pyloudnorm, -20 LUFS), 6 ms edge fades. Final mix loudnorm I=-16 TP=-1.5.
+Final: 166.00 s, -16.1 LUFS integrated, -1.7 dBFS true peak. Captions and .srt re-timed to the new lines.
+
+Per-line speech check (faster-whisper medium.en on the raw take; WER after normalizing acronyms/numbers, so
+residual WER is mostly spelling differences like ECS vs E C S, or homophones like scrypt/script, write/right):
+  s1a  take=ecs_s1a            6.83s tempo x1.0  WER 0.105  heard: This is ECS App Studio, a local first full stack runtime and MCP control plane for AI agents.
+  s1b  take=ecs_s1b            7.79s tempo x1.0  WER 0.087  heard: Apps that AI agents build usually die in a chat sandbox or a temp folder. No storage, no auth, no security boundary.
+  s1c  take=ecs_s1c            8.52s tempo x1.0  WER 0.158  heard: One command fixes that, npx iOverthink slash ecs app starts the real node backend on port 4173.
+  s1d  take=ecs_s1d            7.10s tempo x1.0  WER 0.0  heard: This is the live local runtime, not the offline preview, with six ECS components you can toggle live.
+  s2a  take=ecs_s2a            5.63s tempo x1.055  WER 0.0  heard: Everything in the app is an entity with components. Let's save a landing hero page entity.
+  s2b  take=ecs_s2b_r11        9.03s tempo x1.055  WER 0.273  heard: It's written to .ecsapp slash world.json on disk and the mutation mints an ED25519 receipt that verifies.
+  s2c  take=ecs_s2c            7.14s tempo x1.055  WER 0.1  heard: Tab 2 security and auth, this sample text holds a fake anthropic style API key and an email address.
+  s2d  take=ecs_s2d           11.38s tempo x1.055  WER 0.0  heard: Seal secrets and scan injection. The key becomes secret one, the email becomes email one. The audit is clean, the injection score is zero, and the result carries a verified receipt.
+  s2e  take=ecs_s2e            8.82s tempo x1.055  WER 0.04  heard: Auth is salted S-Crypt with a constant time compare, sign in as designer, and the runtime issues a session token with the admin role.
+  s3a  take=ecs_s3a            4.82s tempo x1.0  WER 0.077  heard: Tab 3, the sandbox workspace. It only lists files inside the project root.
+  s3b  take=ecs_s3b            8.50s tempo x1.0  WER 0.0  heard: Export gives a portable ECS app, slash one snapshot, the public key, all six components, every entity, and the receipt count.
+  s3c  take=ecs_s3c            7.34s tempo x1.0  WER 0.0  heard: Tab 4, the in-app help agent, it reads live ECS state. Ask how to connect Claude or Codex over MCP.
+  s3d  take=ecs_s3d_r23        9.81s tempo x1.0  WER 0.0  heard: It answers from the running runtime. MCP is enabled with five tools, list entities, upsert entity, toggle component, read file, and help.
+  s3e  take=ecs_s3e            6.55s tempo x1.0  WER 0.111  heard: And this is all an MCP client needs, one server entry that runs npx-y ecs-app mcp.
+  s4a  take=ecs_s4a_r23       13.22s tempo x1.0  WER 0.062  heard: NPM test runs four tests on node's built-in runner, persistence reload, S-Crypt, auth and path traversal, split token ceiling, and the live server plus MCP handler. Four of four pass.
+  s4b  take=ecs_s4b            5.46s tempo x1.0  WER 0.0  heard: NPM audit signatures verifies the registry signatures and provenance attestations.
+  s4c  take=ecs_s4c            9.58s tempo x1.0  WER 0.455  heard: On NPM, version 1.0.1 shows provenance. Built and signed on GitHub Actions from commit7143C8D.
+  s4d  take=ecs_s4d_r23        5.25s tempo x1.0  WER 0.133  heard: ECS App Studio, one command and your AI built app gets a permanent home.
+
+Final check: faster-whisper medium.en on the finished mix, each caption window transcribed separately: mean WER 0.103 over 18 lines (normalized; includes acronym/number spelling and homophone differences).
+Encoding: FFmpeg / libx264 / AAC.
