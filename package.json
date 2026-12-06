@@ -1,6 +1,6 @@
 {
   "name": "@eyeoverthink/ecs-app",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Single-command local-first ECS full-stack app studio for designers & AI agents: persistent storage, auth, @eyeoverthink/sva-gate security & Ed25519 receipts, sandboxed file browser, stdio MCP server, and in-app help agent.",
   "license": "Apache-2.0",
