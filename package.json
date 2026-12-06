@@ -1,0 +1,59 @@
+{
+  "name": "@eyeoverthink/ecs-app",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Single-command local-first ECS full-stack app studio for designers & AI agents: persistent storage, auth, @eyeoverthink/sva-gate security & Ed25519 receipts, sandboxed file browser, stdio MCP server, and in-app help agent.",
+  "license": "Apache-2.0",
+  "main": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "import": "./src/index.js"
+    }
+  },
+  "bin": {
+    "ecs-app": "bin/ecs-app.js"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "docs/index.html",
+    "docs/icon.svg",
+    "test/",
+    "README.md",
+    "LICENSE"
+  ],
+  "dependencies": {
+    "@eyeoverthink/sva-gate": "^2.1.1"
+  },
+  "keywords": [
+    "ecs",
+    "local-first",
+    "ai-agents",
+    "mcp",
+    "mcp-server",
+    "sva-gate",
+    "app-studio",
+    "full-stack"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eyeoverthink/ecs-app.git"
+  },
+  "homepage": "https://eyeoverthink.github.io/ecs-app/",
+  "bugs": {
+    "url": "https://github.com/eyeoverthink/ecs-app/issues"
+  },
+  "scripts": {
+    "start": "node ./bin/ecs-app.js start",
+    "mcp": "node ./bin/ecs-app.js mcp",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}

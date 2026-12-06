@@ -1,0 +1,307 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ECS App Studio — Local-First Full-Stack Runtime for Designers & AI Agents</title>
+  <link rel="icon" href="./icon.svg" type="image/svg+xml" />
+  <style>
+    :root {
+      --bg: #090d16; --panel: #111827; --card: #1e293b; --border: #334155;
+      --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --green: #34d399; --amber: #fbbf24;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 52px; }
+    header { background: linear-gradient(135deg, #0f172a 0%, #1e1b4b 100%); border: 1px solid var(--border); border-radius: 16px; padding: 20px 24px; margin-bottom: 16px; }
+    h1 { margin: 0 0 6px; font-size: 24px; }
+    .sub { margin: 0; font-size: 14px; color: var(--muted); }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+    .pill { font-size: 12px; font-weight: 700; padding: 4px 10px; border-radius: 999px; background: rgba(56,189,248,0.14); color: var(--accent); border: 1px solid rgba(56,189,248,0.35); }
+    .pill.ok { background: rgba(52,211,153,0.14); color: var(--green); border-color: rgba(52,211,153,0.35); }
+    .tabs { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+    .tab-btn { background: var(--panel); color: var(--muted); border: 1px solid var(--border); padding: 10px 14px; border-radius: 10px; cursor: pointer; font-weight: 600; font-size: 13px; }
+    .tab-btn.active { background: var(--accent); color: #082f49; border-color: var(--accent); }
+    .panel { display: none; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 18px; }
+    .panel.active { display: block; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+    .comp-row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); gap: 10px; }
+    .comp-row:last-child { border-bottom: none; }
+    input, textarea { width: 100%; background: #0f172a; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 13px; margin-bottom: 8px; }
+    textarea { min-height: 90px; }
+    button.act { background: #1e293b; color: var(--text); border: 1px solid var(--border); padding: 8px 13px; border-radius: 8px; cursor: pointer; font-weight: 700; font-size: 13px; }
+    button.act.primary { background: var(--accent); color: #082f49; border-color: var(--accent); }
+    pre { background: #020617; border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-size: 12px; overflow: auto; white-space: pre-wrap; margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="badge-row">
+      <span class="pill ok" id="runtime-mode">Checking runtime...</span>
+      <span class="pill">@eyeoverthink/sva-gate Security</span>
+      <span class="pill">Persistent ECS Storage</span>
+      <span class="pill">Built-In MCP Server</span>
+    </div>
+    <h1>ECS App Studio — Permanent Local-First Apps Without an IDE</h1>
+    <p class="sub">Toggle Storage, Auth, SVA Security, File Browser, MCP, and In-App Help Agent as composable ECS components. Run locally with <code>npx @eyeoverthink/ecs-app</code> so your app never expires like a chat artifact.</p>
+  </header>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="ecs">1. ECS Components &amp; Entities</button>
+    <button class="tab-btn" data-tab="security">2. Security &amp; Auth (@eyeoverthink/sva-gate)</button>
+    <button class="tab-btn" data-tab="files">3. Workspace Files &amp; Export</button>
+    <button class="tab-btn" data-tab="help">4. In-App Help Agent &amp; MCP</button>
+  </div>
+
+  <section id="tab-ecs" class="panel active">
+    <div class="grid">
+      <div class="card">
+        <h3 style="margin-top:0;">ECS Components (Toggle Live)</h3>
+        <div id="comp-list"></div>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Create / Update Persistent Entity</h3>
+        <input id="ent-id" type="text" value="landing-hero" placeholder="Entity ID" />
+        <input id="ent-kind" type="text" value="page" placeholder="Kind (page, record, workflow)" />
+        <textarea id="ent-data">{"headline":"My Permanent Local App","cta":"Launch"}</textarea>
+        <button class="act primary" id="btn-save-ent">Save Entity + Mint Receipt</button>
+        <pre id="ent-list">{}</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-security" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h3 style="margin-top:0;">Privacy Membrane &amp; Injection Gate</h3>
+        <textarea id="sec-input">Deploy token sk-ant-api03-secretkey1234567890abcdef for alice@example.com</textarea>
+        <button class="act primary" id="btn-sec-seal">Seal Secrets &amp; Scan Injection</button>
+        <pre id="sec-out">{}</pre>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Local Salted Scrypt Auth</h3>
+        <input id="auth-user" type="text" value="designer" />
+        <input id="auth-pass" type="text" value="local-dev-pass" />
+        <button class="act primary" id="btn-auth-login">Sign In &amp; Issue Session Token</button>
+        <pre id="auth-out">{}</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-files" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h3 style="margin-top:0;">Sandboxed Workspace Files</h3>
+        <button class="act primary" id="btn-refresh-files">Refresh Workspace</button>
+        <button class="act" id="btn-export-snap">Export ECS-APP/1 Snapshot</button>
+        <pre id="files-out">[]</pre>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Exported Portable Snapshot</h3>
+        <pre id="export-out">{}</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-help" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h3 style="margin-top:0;">In-App ECS Help Agent</h3>
+        <input id="help-q" type="text" value="How do I connect Claude or Codex over MCP?" />
+        <button class="act primary" id="btn-ask-help">Ask Help Agent</button>
+        <pre id="help-out">{}</pre>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0;">Third-Party Agent MCP Config</h3>
+        <pre>{
+  "mcpServers": {
+    "ecs-app": {
+      "command": "npx",
+      "args": ["-y", "@eyeoverthink/ecs-app", "mcp"]
+    }
+  }
+}</pre>
+      </div>
+    </div>
+  </section>
+</div>
+
+<script type="module">
+  let liveApi = false;
+  let localState = {
+    components: {
+      storage: { enabled: true, engine: 'localStorage-preview' },
+      auth: { enabled: true, engine: 'scrypt-session' },
+      security: { enabled: true, engine: '@eyeoverthink/sva-gate' },
+      workspace: { enabled: true, engine: 'sandboxed-fs' },
+      mcp: { enabled: true, engine: 'stdio-jsonrpc-2.0' },
+      helpAgent: { enabled: true, engine: 'ecs-schema-inspector' },
+    },
+    entities: [{ id: 'app-home', kind: 'page', components: { ui: { title: 'My Local ECS App' } } }],
+    receipts: [],
+  };
+
+  try {
+    const saved = localStorage.getItem('ecs_app_preview_v1');
+    if (saved) localState = JSON.parse(saved);
+  } catch {}
+
+  function persistPreview() {
+    try { localStorage.setItem('ecs_app_preview_v1', JSON.stringify(localState)); } catch {}
+  }
+
+  async function detectRuntime() {
+    try {
+      const r = await fetch('/api/health');
+      if (r.ok) {
+        const j = await r.json();
+        if (j.ok && j.mode === 'local-node-ecs') liveApi = true;
+      }
+    } catch {}
+    document.getElementById('runtime-mode').textContent = liveApi
+      ? 'Live Local Node Runtime'
+      : 'Browser Preview Mode (run npx @eyeoverthink/ecs-app for full Node + MCP)';
+  }
+
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach((p) => p.classList.remove('active'));
+      btn.classList.add('active');
+      document.getElementById(`tab-${btn.dataset.tab}`).classList.add('active');
+    });
+  });
+
+  async function refreshWorld() {
+    let data = localState;
+    if (liveApi) {
+      data = await (await fetch('/api/world')).json();
+    }
+    const listEl = document.getElementById('comp-list');
+    listEl.innerHTML = '';
+    for (const [name, c] of Object.entries(data.components)) {
+      const row = document.createElement('div');
+      row.className = 'comp-row';
+      row.innerHTML = `<div><strong>${name}</strong><div class="sub">${c.engine}</div></div>`;
+      const btn = document.createElement('button');
+      btn.className = `act ${c.enabled ? 'primary' : ''}`;
+      btn.textContent = c.enabled ? 'ENABLED' : 'OFF';
+      btn.addEventListener('click', async () => {
+        if (liveApi) {
+          await fetch(`/api/components/${encodeURIComponent(name)}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ enabled: !c.enabled }),
+          });
+        } else {
+          localState.components[name].enabled = !localState.components[name].enabled;
+          persistPreview();
+        }
+        await refreshWorld();
+      });
+      row.appendChild(btn);
+      listEl.appendChild(row);
+    }
+    document.getElementById('ent-list').textContent = JSON.stringify(data.entities, null, 2);
+  }
+
+  document.getElementById('btn-save-ent').addEventListener('click', async () => {
+    const id = document.getElementById('ent-id').value.trim();
+    const kind = document.getElementById('ent-kind').value.trim();
+    const components = JSON.parse(document.getElementById('ent-data').value || '{}');
+    if (liveApi) {
+      await fetch('/api/entities', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id, kind, components }),
+      });
+    } else {
+      const idx = localState.entities.findIndex((e) => e.id === id);
+      const item = { id, kind, components, updatedAt: new Date().toISOString() };
+      if (idx === -1) localState.entities.push(item); else localState.entities[idx] = item;
+      persistPreview();
+    }
+    await refreshWorld();
+  });
+
+  document.getElementById('btn-sec-seal').addEventListener('click', async () => {
+    const text = document.getElementById('sec-input').value;
+    if (liveApi) {
+      const res = await (await fetch('/api/security/seal', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ text }),
+      })).json();
+      document.getElementById('sec-out').textContent = JSON.stringify(res, null, 2);
+    } else {
+      const sealed = text
+        .replace(/\bsk-[A-Za-z0-9_-]{20,}\b/g, '⟦SECRET_1⟧')
+        .replace(/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g, '⟦EMAIL_1⟧');
+      document.getElementById('sec-out').textContent = JSON.stringify({ ok: true, sealed, audit: { clean: true, leaks: [] } }, null, 2);
+    }
+  });
+
+  document.getElementById('btn-auth-login').addEventListener('click', async () => {
+    const username = document.getElementById('auth-user').value;
+    const password = document.getElementById('auth-pass').value;
+    if (liveApi) {
+      const res = await (await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username, password }),
+      })).json();
+      document.getElementById('auth-out').textContent = JSON.stringify(res, null, 2);
+    } else {
+      const ok = username === 'designer' && password === 'local-dev-pass';
+      document.getElementById('auth-out').textContent = JSON.stringify(
+        ok ? { ok: true, username, role: 'admin', mode: 'preview-session' } : { ok: false, reason: 'invalid-credentials' },
+        null, 2
+      );
+    }
+  });
+
+  document.getElementById('btn-refresh-files').addEventListener('click', async () => {
+    if (liveApi) {
+      const res = await (await fetch('/api/files')).json();
+      document.getElementById('files-out').textContent = JSON.stringify(res.items, null, 2);
+    } else {
+      document.getElementById('files-out').textContent = JSON.stringify([
+        { name: '.ecs-app/world.json', type: 'file', note: 'Persistent local store in Node mode' },
+        { name: 'docs/index.html', type: 'file', note: 'ECS App Studio UI' },
+      ], null, 2);
+    }
+  });
+
+  document.getElementById('btn-export-snap').addEventListener('click', async () => {
+    const snap = liveApi
+      ? await (await fetch('/api/export')).json()
+      : { schema: 'ECS-APP/1', exportedAt: new Date().toISOString(), ...localState };
+    document.getElementById('export-out').textContent = JSON.stringify(snap, null, 2);
+  });
+
+  document.getElementById('btn-ask-help').addEventListener('click', async () => {
+    const question = document.getElementById('help-q').value;
+    if (liveApi) {
+      const res = await (await fetch('/api/help', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ question }),
+      })).json();
+      document.getElementById('help-out').textContent = JSON.stringify(res, null, 2);
+    } else {
+      const active = Object.entries(localState.components).filter(([, c]) => c.enabled).map(([k]) => k);
+      document.getElementById('help-out').textContent = JSON.stringify({
+        ok: true,
+        answer: `Run "npx -y @eyeoverthink/ecs-app mcp" to connect Claude Code, Codex, or Cursor to your ${localState.entities.length} ECS entities and 5 MCP tools.`,
+        activeComponents: active,
+      }, null, 2);
+    }
+  });
+
+  await detectRuntime();
+  await refreshWorld();
+</script>
+</body>
+</html>
