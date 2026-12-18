@@ -103,7 +103,7 @@ export class RecursiveWorld {
   chain: ReceiptChain;
   lastInspection: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail: unknown }> } | null;
   constructor(opts?: {
-    formula?: GenesisFormula;
+    formula?: GenesisFormulaInput;
     name?: string;
     depth?: number;
     parentEntityId?: number | null;
@@ -116,6 +116,7 @@ export class RecursiveWorld {
   tick(): unknown[];
   materializeNodules(formula?: GenesisFormula): void;
   mutateFormula(patch: Record<string, unknown>): { formula: GenesisFormula; receipt: ChainEntry };
+  undoFormulaMutation(priorFormula: GenesisFormula): void;
   spawnMirrorWorkspace(opts?: { name?: string; mutation?: Record<string, unknown>; autoCommit?: boolean; commit?: boolean; delayMs?: number }): PreviewState;
   editPreview(previewId: string, mutation?: Record<string, unknown>): PreviewState;
   elapsePreviewDelay(previewId: string, ms?: number): PreviewState;
@@ -144,7 +145,8 @@ export interface PreviewState {
 export function createGenesisWorld(opts?: ConstructorParameters<typeof RecursiveWorld>[0]): RecursiveWorld;
 export function spawnMirrorWorkspace(world: RecursiveWorld, opts?: Parameters<RecursiveWorld['spawnMirrorWorkspace']>[0]): PreviewState;
 export function inspect(world: RecursiveWorld): StructuralSnapshot;
-export function normalizeFormula(input?: GenesisFormula): GenesisFormula;
+export type GenesisFormulaInput = Omit<GenesisFormula, 'policy'> & { policy?: GenesisFormula['policy'] };
+export function normalizeFormula(input?: GenesisFormulaInput): GenesisFormula;
 export function applyFormulaMutation(formula: GenesisFormula, mutation?: Record<string, unknown>): GenesisFormula;
 
 export interface ChainEntry {
@@ -161,14 +163,16 @@ export class ReceiptChain {
   testimony: Array<Record<string, unknown>>;
   constructor(opts?: { origin?: string });
   append(entry: { kind: string; status?: 'pass' | 'fail' | 'held' | 'recorded'; body: Record<string, unknown>; time?: string }): ChainEntry;
+  dropLastFormulaMutation(): void;
+  boundFormulaDigest(): string | null;
   exportDrop(): Record<string, unknown>;
   static verifyDrop(drop: Record<string, unknown>): { ok: true; testimony: true; executed: false; executionAuthorized: false; lessonTwo: 'HELD'; autonomousExecution: 'HELD'; head: string; origin: string; local: false };
-  importTestimony(drop: Record<string, unknown>): { imported: true; executed: false; executionAuthorized: false; lessonTwo: 'HELD' };
+  importTestimony(drop: Record<string, unknown>): { imported: true; alreadyImported: boolean; ok: true; testimony: true; executed: false; executionAuthorized: false; lessonTwo: 'HELD'; autonomousExecution: 'HELD'; head: string; origin: string; local: false };
 }
 
 export class ArticleVIGuard {
   experience: ExperienceTuple | null;
-  sealInitialJudgment(input: { input: unknown; prediction: string; retain?: string[] }): { article: 'VI'; seal: string; prediction: string; conclusionIncluded: false };
+  sealInitialJudgment(input: { input: unknown; prediction: string; retain?: string[] }): { article: 'VI'; seal: string; prediction: string; conclusionIncluded: false; input: string; encoderRetention: Record<string, string[]>; droppedFeatures: Record<string, string[]> };
   receiveConclusion(conclusion: string): { seal: string; received: true; conclusionIncludedInSeal: false };
   recordOutcome(actualOutcome: string): ExperienceTuple;
 }
@@ -205,4 +209,4 @@ export interface EcsNodule {
 }
 
 export function createNodule(def: Record<string, unknown>, opts?: { origin?: string }): EcsNodule;
-export function createRetroWorkplaceNodules(opts?: { origin?: string }): EcsNodule[];
+export function createRetroWorkplaceNodules(opts?: { origin?: string }): EcsNodule[] & { origin: string };

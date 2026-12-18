@@ -5,6 +5,7 @@ import {
   RecursiveWorld,
   createGenesisWorld,
   inspect,
+  normalizeFormula,
   MERN_PG_RETRO_FORMULA,
   EXPORT_TARGETS,
   NODULE_IDS,
@@ -62,7 +63,9 @@ test('GenesisFormula mutation stays on Entity 0 and cannot lift the hold', () =>
   assert.equal(updated.formula.version, '1.1.0');
   assert.equal(world.store('GenesisFormula').get(0).version, '1.1.0');
   assert.equal(updated.receipt.row.status, 'recorded');
-  assert.equal(updated.receipt.row.prev, GENESIS_LINK);
+  assert.equal(world.chain.rows[0].kind, 'genesis.formula.bootstrap');
+  assert.equal(world.chain.rows[0].prev, GENESIS_LINK);
+  assert.equal(updated.receipt.row.prev, digest(world.chain.rows[0]));
   assert.equal(updated.receipt.seal.length, 64);
   assert.throws(() => world.mutateFormula({ policy: { lessonTwo: 'OPEN' } }), /cannot be mutated: policy/);
   assert.throws(() => world.mutateFormula({ id: 'formula.other@9' }), /cannot be mutated: id/);
@@ -292,6 +295,11 @@ test('SHA-256 receipt chains import as testimony and do not authorize execution'
   assert.equal(reader.testimony[0].local, false);
   assert.equal(reader.testimony[0].teachingAuthority, false);
   assert.throws(() => chain.importTestimony(drop), /cannot import into own chain/);
+  const again = reader.importTestimony(chain.exportDrop());
+  assert.equal(again.alreadyImported, true);
+  assert.equal(reader.testimony.length, 1);
+  chain.rows[0].status = 'pass';
+  assert.equal(ReceiptChain.verifyDrop(chain.exportDrop()).ok, true);
 
   drop.chain[0].status = 'pass';
   assert.throws(() => ReceiptChain.verifyDrop(drop), /broken chain|head mismatch/);
@@ -324,7 +332,7 @@ test('formula stores, cycles, receipts, and snapshots stay consistent', () => {
   assert.equal(world.lastInspection.ok, true);
 
   const noduleId = [...world.query(['NoduleBinding'])][0].id;
-  assert.throws(() => world.setComponent(noduleId, 'NestedWorld', { rootId: 0, world }), /cycle/);
+  assert.throws(() => world.setComponent(noduleId, 'NestedWorld', { rootId: 0, world }), /commitPreview/);
 
   assert.throws(
     () => world.spawnMirrorWorkspace({ mutation: { spawnRules: { maxDepth: 3 } } }),
@@ -397,6 +405,7 @@ test('nodule chains, paths, sidecars, and canonical objects stay sealed', () => 
   assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: '/etc/passwd' } }).output.allowed, false);
   assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: 'C:\\Windows' } }).output.allowed, false);
   assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: 'notes/a.txt' } }).output.allowed, true);
+  assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: 'C:notes.txt' } }).output.allowed, false);
 
   const mongoOnly = evaluateDualStore({
     postgres: { entityId: 'desk-1', formulaVersion: '1.0.0', roleSource: 'postgresql', ack: true },
@@ -405,7 +414,7 @@ test('nodule chains, paths, sidecars, and canonical objects stay sealed', () => 
   assert.equal(mongoOnly.ok, false);
   assert.ok(mongoOnly.violations.includes('sidecar-source'));
 
-  const origin = 'ab'.repeat(16);
+  const origin = 'ef'.repeat(16);
   const chain = new ReceiptChain({ origin });
   const entry = chain.append({
     kind: 'nodule.health',
@@ -420,8 +429,89 @@ test('nodule chains, paths, sidecars, and canonical objects stay sealed', () => 
   drop.chain[0].bytes = 2;
   assert.throws(() => ReceiptChain.verifyDrop(drop), /expected canonical JSON object/);
 
+  const rootPair = evaluateDualStore({
+    postgres: { entityId: 0, formulaVersion: '1.0.0', roleSource: 'postgresql', ack: true },
+    mongo: { entityId: 0, formulaVersion: '1.0.0', blobSource: 'mongodb', ack: true },
+  });
+  assert.equal(rootPair.ok, true);
+
   const parsed = JSON.parse('{"__proto__":{"evidence":"kept"}}');
   const text = canonical(parsed);
   assert.match(text, /evidence/);
   assert.notEqual(digest(parsed), digest({}));
+
+  const fresh = createRetroWorkplaceNodules();
+  assert.equal(fresh.origin.length, 32);
+  for (const nodule of fresh) {
+    assert.equal(nodule.chain.origin, digest({ base: fresh.origin, noduleId: nodule.id }).slice(0, 32));
+  }
+  const sharedGateway = fresh.find((nodule) => nodule.id === 'nodule.gateway.express');
+  sharedGateway.init({});
+  assert.throws(() => sharedGateway.execute({}), /Missing port: method/);
+  assert.equal(sharedGateway.chain.rows.some((row) => row.kind === 'nodule.execute' && row.status === 'fail'), true);
+  assert.equal(sharedGateway.phase, 'ready');
+});
+
+test('admission, restore, and formula receipts reject bypasses', () => {
+  const world = workplace({ maxDepth: 2, maxChildren: 2 });
+  const noduleId = [...world.query(['NoduleBinding'])][0].id;
+  world.store('SystemTag').set(noduleId, { role: 'nodule', tags: ['checked'], lessonTwo: 'HELD' });
+  assert.equal(world.verifyInvariants().ok, true);
+  assert.throws(() => world.store('NestedWorld').set(noduleId, { rootId: 0, world }), /commitPreview/);
+  assert.throws(() => world.store('ArchetypeTable').set(noduleId, { archetypes: [] }), /derived/);
+  const replaced = structuredClone(world.store('GenesisFormula').get(0));
+  replaced.id = 'formula.other@9';
+  assert.throws(() => world.setComponent(0, 'GenesisFormula', replaced), /cannot be replaced: id/);
+  assert.throws(() => normalizeFormula({ ...structuredClone(MERN_PG_RETRO_FORMULA), nodules: ['nodule.gateway.express', 'nodule.gateway.express'] }), /Duplicate nodule/);
+  assert.throws(() => normalizeFormula({ ...structuredClone(MERN_PG_RETRO_FORMULA), nodules: ['nodule.unknown'] }), /Unrecognized nodule/);
+  const loosePolicy = structuredClone(MERN_PG_RETRO_FORMULA);
+  loosePolicy.policy = { ...loosePolicy.policy, mode: 'live' };
+  assert.throws(() => normalizeFormula(loosePolicy), /held/);
+
+  const staged = world.spawnMirrorWorkspace({ mutation: { version: '1.4.0', title: 'old title' } });
+  world.editPreview(staged.previewId, { version: '1.4.1' });
+  assert.equal(world.replayPreview(staged.previewId).snapshot.root.GenesisFormula.version, '1.4.1');
+  assert.notEqual(world.replayPreview(staged.previewId).snapshot.root.GenesisFormula.title, 'old title');
+  world.mutateFormula({ spawnRules: { maxDepth: 1, maxChildren: 2 } });
+  const loose = world.spawnMirrorWorkspace({ mutation: { spawnRules: { maxDepth: 1 } } });
+  world.mutateFormula({ spawnRules: { maxDepth: 0, maxChildren: 2 } });
+  assert.throws(() => world.commitPreview(loose.previewId, { operator: 'vaughn' }), /loosen/);
+
+  const snap = world.serialize();
+  const tampered = structuredClone(snap);
+  tampered.components.GenesisFormula[0].data.version = '9.9.9';
+  assert.throws(() => RecursiveWorld.deserialize(tampered), /not bound to its receipt chain/);
+  const phantom = structuredClone(snap);
+  phantom.components.SystemTag.push({ entityId: 99, data: { role: 'ghost', lessonTwo: 'HELD' } });
+  assert.throws(() => RecursiveWorld.deserialize(phantom), /absent entity/);
+  const stale = structuredClone(snap);
+  stale.nextId = 0;
+  assert.throws(() => RecursiveWorld.deserialize(stale), /nextId/);
+  const copy = RecursiveWorld.deserialize(structuredClone(snap));
+  assert.throws(() => copy.mutateFormula({ version: '9.0.0' }), /already has a writer/);
+  assert.equal(world.store('GenesisFormula').get(0).version, '1.0.0');
+
+  let nested = workplace({ maxDepth: 0 }).serialize();
+  for (let i = 0; i < 33; i += 1) {
+    const host = workplace({ maxDepth: 0 }).serialize();
+    host.components.NestedWorld = [{ entityId: host.nextId, data: { rootId: 0, world: nested } }];
+    host.entities.push({ id: host.nextId, kind: 'mirror-workspace' });
+    host.nextId += 1;
+    nested = host;
+  }
+  assert.throws(() => RecursiveWorld.deserialize(nested), /restore bound/);
+  const cyclic = world.serialize();
+  cyclic.components.NestedWorld = [{ entityId: cyclic.nextId, data: { rootId: 0, world: cyclic } }];
+  cyclic.entities.push({ id: cyclic.nextId, kind: 'mirror-workspace' });
+  cyclic.nextId += 1;
+  assert.throws(() => RecursiveWorld.deserialize(cyclic), /cycle/);
+
+  const guard = createArticleVIGuard();
+  const sealed = guard.sealInitialJudgment({ input: 'Check the receipt.', prediction: 'verify' });
+  sealed.encoderRetention.words.push('tamper');
+  guard.receiveConclusion('clarify');
+  const experience = guard.recordOutcome('verify');
+  assert.deepEqual(experience.encoderRetention.words, ['check', 'the', 'receipt']);
+  experience.actualOutcome = 'changed';
+  assert.equal(guard.experience.actualOutcome, 'verify');
 });

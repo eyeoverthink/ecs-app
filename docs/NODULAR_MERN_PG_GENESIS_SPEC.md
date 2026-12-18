@@ -66,7 +66,7 @@ Allowed capabilities:
 | `introspect-schema` | Entity 0 and the live formula id |
 | `health-sweep` | Lesson Two and autonomous execution still `HELD` |
 | `propose-formula-mutation` | A staged patch with `committed: false` and `autoCommit: false`. The host formula is not changed. |
-| `workspace-scope` | Path check. `..`, absolute paths, drive-qualified paths, UNC paths, and NUL bytes are refused. |
+| `workspace-scope` | Path check. `..`, absolute paths, drive-qualified paths (including drive-relative paths such as `C:notes.txt`), UNC paths, and NUL bytes are refused. |
 | `receipt-turn` | Names the SHA-256 receipt algorithm |
 
 Refused capabilities: `lesson-two`, `promote`, `teach`, `execute-tool`, and `autonomous`. Calling one throws and leaves the hold in place.
@@ -118,7 +118,7 @@ Calling `spawnMirrorWorkspace()` does **not** attach a child. It opens a preview
 - `committed: false`
 - `triggered: false`
 
-`editPreview()` replaces the proposed formula patch. A preview may tighten the child's `maxDepth` or `maxChildren`. It cannot raise either limit above the host. `replayPreview()` builds an ephemeral child, returns its `inspect()` snapshot, and leaves the host formula and the `NestedWorld` store untouched. `elapsePreviewDelay(ms)` only records that time was observed. It does not schedule work and it does not commit. Passing `autoCommit: true`, `commit: true`, or `delayMs` into `spawnMirrorWorkspace()` throws.
+`editPreview()` replaces the proposed formula patch. It does not keep fields from the previous patch. A preview may tighten the child's `maxDepth` or `maxChildren`. It cannot raise either limit above the host, and `commitPreview()` checks that ceiling again against the host's current rules. Direct `NestedWorld` writes are rejected; admission goes through `commitPreview()`. `replayPreview()` builds an ephemeral child, returns its `inspect()` snapshot, and leaves the host formula and the `NestedWorld` store untouched. `elapsePreviewDelay(ms)` only records that time was observed. It does not schedule work and it does not commit. Passing `autoCommit: true`, `commit: true`, or `delayMs` into `spawnMirrorWorkspace()` throws.
 
 `commitPreview(previewId, { operator })` is the only attach path. `operator` must be a non-empty string. The host's current `spawnRules` decide admission:
 
@@ -181,7 +181,7 @@ Receipt rows use the G50.1h field set `academy.receipt/1`:
 
 `schema`, `origin`, `seq`, `prev`, `kind`, `status`, `time`, `release`, `artifact`, `bytes`
 
-The genesis link is 64 zeroes. `prev` of the first row is that link. Each later `prev` is the SHA-256 of the previous canonical row. The artifact is the SHA-256 of the canonical JSON body. Canonical JSON sorts keys, keeps keys such as `__proto__` as own data, rejects non-finite numbers, and uses UTF-8. Returned receipt rows are copies. Verification rejects bodies over 4 MiB and rejects arrays, scalars, and `null`. Status is `pass`, `fail`, `held`, or `recorded`. A nodule `execute` and a preview replay are `held`. An operator commit of a mirror is `recorded` and binds the child formula digest. Formula publication and mirror attachment happen only after that receipt is stored. Neither status authorizes execution.
+The genesis link is 64 zeroes. `prev` of the first row is that link. Bootstrap of Entity 0 records that row as `genesis.formula.bootstrap`, and a later formula mutation's `to.digest` has to match the formula on restore. Each later `prev` is the SHA-256 of the previous canonical row. A restored copy does not become a second writer for the same origin while the original chain is still live. Importing the same origin and head twice records one testimony entry. The artifact is the SHA-256 of the canonical JSON body. Canonical JSON sorts keys, keeps keys such as `__proto__` as own data, rejects non-finite numbers, and uses UTF-8. Returned receipt rows are copies. Verification rejects bodies over 4 MiB and rejects arrays, scalars, and `null`. Status is `pass`, `fail`, `held`, or `recorded`. A nodule `execute` and a preview replay are `held`. An operator commit of a mirror is `recorded` and binds the child formula digest. Formula publication and mirror attachment happen only after that receipt is stored. Neither status authorizes execution.
 
 `exportDrop()` returns an `academy.drop/1` object `{ schema, origin, head, chain, artifacts }` for offline review. `verifyDrop()` checks the chain, the head, and the canonical artifacts. `importTestimony()` refuses a chain whose origin is the importer's own origin. Imported drops are marked `local: false`, `executed: false`, `executionAuthorized: false`, and `lessonTwo: "HELD"`. Import does not call `execute()`, does not spawn a mirror, and does not clear the hold. A hash match is testimony about bytes. It is not authorship, hardware certification, or permission to start Lesson Two or G50.5.
 

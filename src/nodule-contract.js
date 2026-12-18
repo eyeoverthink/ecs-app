@@ -83,6 +83,8 @@ export function assertHold(policy = HOLD_POLICY) {
     || policy.teachingAuthority !== false
     || policy.promotion !== false
     || policy.executed !== false
+    || policy.mode !== 'research-replay'
+    || policy.testimony !== true
   ) {
     throw new Error('Lesson Two and autonomous execution are held; a receipt cannot authorize them');
   }
@@ -121,6 +123,33 @@ function isHex(value, size) {
   return typeof value === 'string' && value.length === size && /^[0-9a-f]+$/.test(value);
 }
 
+const chainWriters = new Map();
+
+function liveWriter(origin) {
+  const chain = chainWriters.get(origin)?.deref();
+  if (!chain) {
+    chainWriters.delete(origin);
+    return null;
+  }
+  return chain;
+}
+
+function assertTestimonyEntry(item) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) throw new Error('invalid testimony');
+  if (!isHex(item.origin, 32) || !isHex(item.head, 64)) throw new Error('invalid testimony');
+  if (item.origin === undefined) throw new Error('invalid testimony');
+  if (
+    item.local !== false
+    || item.executed !== false
+    || item.executionAuthorized !== false
+    || item.teachingAuthority !== false
+    || item.lessonTwo !== 'HELD'
+    || item.autonomousExecution !== 'HELD'
+  ) {
+    throw new Error('invalid testimony');
+  }
+}
+
 function validKind(kind) {
   return typeof kind === 'string' && /^[a-z][a-z0-9._-]{0,63}$/.test(kind);
 }
@@ -130,17 +159,47 @@ function validTime(value) {
 }
 
 export class ReceiptChain {
-  constructor({ origin } = {}) {
+  #rows = [];
+  #artifacts = new Map();
+  #testimony = [];
+  #writer = false;
+
+  constructor({ origin, writer = true } = {}) {
     this.origin = origin || crypto.randomBytes(16).toString('hex');
     if (!isHex(this.origin, 32)) throw new Error('Chain origin must be 32 hex characters');
     this.head = GENESIS_LINK;
-    this.rows = [];
-    this.artifacts = new Map();
     this.local = true;
-    this.testimony = [];
+    if (writer) this.#claimWriter();
+  }
+
+  #claimWriter() {
+    const current = liveWriter(this.origin);
+    if (current && current !== this) {
+      this.#writer = false;
+      return false;
+    }
+    chainWriters.set(this.origin, new WeakRef(this));
+    this.#writer = true;
+    return true;
+  }
+
+  #requireWriter() {
+    const current = liveWriter(this.origin);
+    if (!this.#writer || (current && current !== this)) {
+      throw new Error('Receipt chain origin already has a writer');
+    }
+  }
+
+  get rows() {
+    return this.#rows.map((row) => ({ ...row }));
+  }
+
+  get testimony() {
+    return this.#testimony.map((item) => ({ ...item }));
   }
 
   append({ kind, status = 'recorded', body, time } = {}) {
+    this.#requireWriter();
     if (!validKind(kind)) throw new Error(`Invalid receipt kind: ${kind}`);
     if (!['pass', 'fail', 'held', 'recorded'].includes(status)) {
       throw new Error(`Invalid receipt status: ${status}`);
@@ -155,7 +214,7 @@ export class ReceiptChain {
     const row = {
       schema: 'academy.receipt/1',
       origin: this.origin,
-      seq: this.rows.length + 1,
+      seq: this.#rows.length + 1,
       prev: this.head,
       kind,
       status,
@@ -166,30 +225,56 @@ export class ReceiptChain {
     };
     if (!validTime(row.time)) throw new Error('Receipt time must be timezone-aware');
     const seal = digest(row);
-    this.artifacts.set(artifact, raw);
-    this.rows.push(row);
+    this.#artifacts.set(artifact, raw);
+    this.#rows.push(row);
     this.head = seal;
     return { seal, row: { ...row }, body };
+  }
+
+  dropLastFormulaMutation() {
+    this.#requireWriter();
+    const last = this.#rows[this.#rows.length - 1];
+    if (!last || last.kind !== 'genesis.formula.mutate') {
+      throw new Error('No formula mutation receipt to roll back');
+    }
+    this.#rows.pop();
+    this.#artifacts.delete(last.artifact);
+    this.head = this.#rows.length === 0 ? GENESIS_LINK : digest(this.#rows[this.#rows.length - 1]);
+  }
+
+  boundFormulaDigest() {
+    let found = null;
+    for (const row of this.#rows) {
+      if (row.kind !== 'genesis.formula.bootstrap' && row.kind !== 'genesis.formula.mutate') continue;
+      const raw = this.#artifacts.get(row.artifact);
+      if (typeof raw !== 'string') return null;
+      const body = JSON.parse(raw);
+      found = row.kind === 'genesis.formula.mutate' ? body?.to?.digest : body?.formula?.digest;
+    }
+    return typeof found === 'string' ? found : null;
   }
 
   toSnapshot() {
     return {
       origin: this.origin,
       head: this.head,
-      chain: this.rows.map((row) => ({ ...row })),
-      artifacts: Object.fromEntries(this.artifacts),
-      testimony: this.testimony.map((item) => ({ ...item })),
+      chain: this.#rows.map((row) => ({ ...row })),
+      artifacts: Object.fromEntries(this.#artifacts),
+      testimony: this.#testimony.map((item) => ({ ...item })),
     };
   }
 
   static fromSnapshot(snapshot) {
     if (!snapshot || typeof snapshot !== 'object') throw new Error('snapshot is missing its receipt chain');
     if (!isHex(snapshot.origin, 32) || !isHex(snapshot.head, 64)) throw new Error('invalid chain ID');
-    const chain = new ReceiptChain({ origin: snapshot.origin });
+    const chain = new ReceiptChain({ origin: snapshot.origin, writer: false });
     const rows = Array.isArray(snapshot.chain) ? snapshot.chain : [];
+    const testimony = Array.isArray(snapshot.testimony) ? snapshot.testimony.map((item) => ({ ...item })) : [];
+    for (const item of testimony) assertTestimonyEntry(item);
     if (rows.length === 0) {
       if (snapshot.head !== GENESIS_LINK) throw new Error('head mismatch or truncated history');
-      chain.testimony = Array.isArray(snapshot.testimony) ? snapshot.testimony.map((item) => ({ ...item })) : [];
+      chain.#testimony = testimony;
+      chain.#claimWriter();
       return chain;
     }
     ReceiptChain.verifyDrop({
@@ -199,21 +284,22 @@ export class ReceiptChain {
       chain: rows,
       artifacts: snapshot.artifacts || {},
     });
-    chain.rows = rows.map((row) => ({ ...row }));
+    chain.#rows = rows.map((row) => ({ ...row }));
     chain.head = snapshot.head;
-    chain.artifacts = new Map(Object.entries(snapshot.artifacts || {}));
-    chain.testimony = (snapshot.testimony || []).map((item) => ({ ...item }));
+    chain.#artifacts = new Map(Object.entries(snapshot.artifacts || {}));
+    chain.#testimony = testimony;
+    chain.#claimWriter();
     return chain;
   }
 
   exportDrop() {
-    if (this.rows.length === 0) throw new Error('empty history');
+    if (this.#rows.length === 0) throw new Error('empty history');
     return {
       schema: 'academy.drop/1',
       origin: this.origin,
       head: this.head,
-      chain: this.rows.map((row) => ({ ...row })),
-      artifacts: Object.fromEntries(this.artifacts),
+      chain: this.#rows.map((row) => ({ ...row })),
+      artifacts: Object.fromEntries(this.#artifacts),
     };
   }
 
@@ -265,9 +351,12 @@ export class ReceiptChain {
   }
 
   importTestimony(drop) {
+    this.#requireWriter();
     const verified = ReceiptChain.verifyDrop(drop);
     if (drop.origin === this.origin) throw new Error('cannot import into own chain');
-    this.testimony.push({
+    const existing = this.#testimony.find((item) => item.origin === drop.origin && item.head === drop.head);
+    if (existing) return { ...verified, imported: true, alreadyImported: true };
+    this.#testimony.push({
       origin: drop.origin,
       head: drop.head,
       local: false,
@@ -277,7 +366,7 @@ export class ReceiptChain {
       autonomousExecution: 'HELD',
       teachingAuthority: false,
     });
-    return { ...verified, imported: true };
+    return { ...verified, imported: true, alreadyImported: false };
   }
 }
 
@@ -302,7 +391,11 @@ export class ArticleVIGuard {
   constructor() {
     this._sealed = null;
     this._conclusion = undefined;
-    this.experience = null;
+    this._experience = null;
+  }
+
+  get experience() {
+    return this._experience ? structuredClone(this._experience) : null;
   }
 
   sealInitialJudgment({ input, prediction, retain } = {}) {
@@ -328,13 +421,14 @@ export class ArticleVIGuard {
       prediction,
     };
     const seal = digest(body);
-    this._sealed = { ...body, seal };
+    this._sealed = structuredClone(body);
+    this._sealed.seal = seal;
     return {
       article: 'VI',
       seal,
       input: body.input,
-      encoderRetention: body.encoderRetention,
-      droppedFeatures: body.droppedFeatures,
+      encoderRetention: structuredClone(body.encoderRetention),
+      droppedFeatures: structuredClone(body.droppedFeatures),
       prediction,
       conclusionIncluded: false,
     };
@@ -357,7 +451,7 @@ export class ArticleVIGuard {
     if (this._conclusion === undefined) {
       throw new Error('Article VI: record the teacher conclusion before the actual outcome');
     }
-    if (this.experience) throw new Error('Article VI: the experience tuple is already recorded');
+    if (this._experience) throw new Error('Article VI: the experience tuple is already recorded');
     if (typeof actualOutcome !== 'string' || !actualOutcome.trim()) {
       throw new Error('Article VI: actual outcome is required');
     }
@@ -369,10 +463,10 @@ export class ArticleVIGuard {
       prediction: this._sealed.prediction,
     });
     if (again !== this._sealed.seal) throw new Error('Article VI: sealed verdict no longer matches the pre-conclusion judgment');
-    this.experience = {
+    this._experience = {
       input: this._sealed.input,
-      encoderRetention: this._sealed.encoderRetention,
-      droppedFeatures: this._sealed.droppedFeatures,
+      encoderRetention: structuredClone(this._sealed.encoderRetention),
+      droppedFeatures: structuredClone(this._sealed.droppedFeatures),
       prediction: this._sealed.prediction,
       sealedIndependentVerdict: this._sealed.seal,
       actualOutcome,
@@ -381,7 +475,7 @@ export class ArticleVIGuard {
       executionAuthorized: false,
       lessonTwo: 'HELD',
     };
-    return this.experience;
+    return structuredClone(this._experience);
   }
 }
 
@@ -395,8 +489,18 @@ export function evaluateDualStore({ postgres, mongo, outbox } = {}) {
     violations.push('both-stores-required');
     return { ok: false, violations };
   }
-  if (!postgres.entityId || postgres.entityId !== mongo.entityId) violations.push('entity-id-mismatch');
-  if (!postgres.formulaVersion || postgres.formulaVersion !== mongo.formulaVersion) {
+  if (
+    postgres.entityId === undefined
+    || postgres.entityId === null
+    || postgres.entityId === ''
+    || postgres.entityId !== mongo.entityId
+  ) violations.push('entity-id-mismatch');
+  if (
+    postgres.formulaVersion === undefined
+    || postgres.formulaVersion === null
+    || postgres.formulaVersion === ''
+    || postgres.formulaVersion !== mongo.formulaVersion
+  ) {
     violations.push('formula-version-mismatch');
   }
   if (postgres.roleSource !== 'postgresql') violations.push('identity-source');
@@ -424,7 +528,7 @@ export function evaluateDualStore({ postgres, mongo, outbox } = {}) {
 function workspacePathAllowed(value) {
   if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return false;
   if (value.startsWith('/') || value.startsWith('\\') || value.startsWith('//')) return false;
-  if (/^[a-zA-Z]:[\\/]/.test(value)) return false;
+  if (/^[a-zA-Z]:/.test(value)) return false;
   return !value.split(/[/\\]/).includes('..');
 }
 
@@ -651,23 +755,34 @@ export function createNodule(def, { origin } = {}) {
     get chain() { return chain; },
     init(nextCtx = {}) {
       if (phase !== 'created') throw new Error(`Nodule ${def.id} cannot init from ${phase}`);
+      const receipt = emit('init', null, { ready: true, lessonTwo: 'HELD' }, 'recorded');
       ctx = nextCtx;
       phase = 'ready';
-      return emit('init', null, { ready: true, lessonTwo: 'HELD' }, 'recorded');
+      return receipt;
     },
     execute(input) {
       if (phase !== 'ready' && phase !== 'executed') {
         throw new Error(`Nodule ${def.id} cannot execute from ${phase}`);
       }
       assertHold(HOLD_POLICY);
-      validatePorts(def.inputs, input, `${def.id} input`);
-      const output = def.execute(input, ctx || {});
-      validatePorts(def.outputs, output, `${def.id} output`);
-      if (output && output.executionAuthorized === true) {
-        throw new Error('Nodule output cannot authorize execution');
+      let output;
+      try {
+        validatePorts(def.inputs, input, `${def.id} input`);
+        output = def.execute(input, ctx || {});
+        validatePorts(def.outputs, output, `${def.id} output`);
+        if (output && output.executionAuthorized === true) {
+          throw new Error('Nodule output cannot authorize execution');
+        }
+      } catch (err) {
+        try {
+          emit('execute', input ?? null, { error: err.message, lessonTwo: 'HELD', executionAuthorized: false }, 'fail');
+        } catch {
+          // The rejection itself is the result when a failure receipt cannot be stored.
+        }
+        throw err;
       }
-      phase = 'executed';
       const receipt = emit('execute', input, output, 'held');
+      phase = 'executed';
       return { output, receipt };
     },
     health() {
@@ -695,9 +810,33 @@ export function createNodule(def, { origin } = {}) {
       if (typeof ctx?.world?.mutateFormula !== 'function') {
         throw new Error(`Nodule ${def.id} is not bound to a world`);
       }
+      const prior = ctx.world.store('GenesisFormula').get(0);
+      const anticipated = {
+        noduleId: def.id,
+        phase: 'mutateFormula',
+        input: patch ?? null,
+        output: {
+          version: patch?.version != null ? String(patch.version) : prior?.version ?? null,
+          lessonTwo: 'HELD',
+        },
+        policy: {
+          lessonTwo: HOLD_POLICY.lessonTwo,
+          executionAuthorized: HOLD_POLICY.executionAuthorized,
+          autonomousExecution: HOLD_POLICY.autonomousExecution,
+        },
+      };
+      const anticipatedBytes = Buffer.byteLength(canonical(anticipated));
+      if (anticipatedBytes <= 0 || anticipatedBytes > 4 * 1024 * 1024) {
+        throw new Error('Receipt body exceeds the 4 MiB testimony bound');
+      }
       const formula = ctx.world.mutateFormula(patch);
-      const receipt = emit('mutateFormula', patch, { version: formula?.formula?.version ?? null, lessonTwo: 'HELD' }, 'recorded');
-      return { formula, receipt };
+      try {
+        const receipt = emit('mutateFormula', patch, { version: formula?.formula?.version ?? null, lessonTwo: 'HELD' }, 'recorded');
+        return { formula, receipt };
+      } catch (err) {
+        if (typeof ctx.world.undoFormulaMutation === 'function') ctx.world.undoFormulaMutation(prior);
+        throw err;
+      }
     },
     teardown() {
       if (phase === 'torn-down') throw new Error(`Nodule ${def.id} is already torn down`);
@@ -708,6 +847,9 @@ export function createNodule(def, { origin } = {}) {
   };
 }
 
-export function createRetroWorkplaceNodules(opts) {
-  return NODULE_DEFS.map((def) => createNodule(def, opts));
+export function createRetroWorkplaceNodules(opts = {}) {
+  const origin = opts.origin || crypto.randomBytes(16).toString('hex');
+  const nodules = NODULE_DEFS.map((def) => createNodule(def, { origin }));
+  Object.defineProperty(nodules, 'origin', { value: origin, enumerable: false });
+  return nodules;
 }
