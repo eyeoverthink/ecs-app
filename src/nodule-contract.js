@@ -91,7 +91,16 @@ export function assertHold(policy = HOLD_POLICY) {
   return policy;
 }
 
+function isPlainObject(value) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 export function canonicalize(value) {
+  if (typeof value === 'bigint' || typeof value === 'function' || typeof value === 'symbol' || value === undefined) {
+    throw new Error('Canonical JSON rejects non-plain values');
+  }
   if (value === null || typeof value !== 'object') {
     if (typeof value === 'number' && !Number.isFinite(value)) {
       throw new Error('Canonical JSON rejects non-finite numbers');
@@ -99,6 +108,7 @@ export function canonicalize(value) {
     return value;
   }
   if (Array.isArray(value)) return value.map((item) => canonicalize(item));
+  if (!isPlainObject(value)) throw new Error('Canonical JSON rejects non-plain objects');
   const out = Object.create(null);
   for (const key of Object.keys(value).sort()) {
     Object.defineProperty(out, key, {
@@ -111,8 +121,18 @@ export function canonicalize(value) {
   return out;
 }
 
+function stringifyCanonical(value) {
+  if (value === null) return 'null';
+  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map((item) => stringifyCanonical(item)).join(',')}]`;
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${stringifyCanonical(value[key])}`).join(',')}}`;
+}
+
 export function canonical(value) {
-  return JSON.stringify(canonicalize(value));
+  return stringifyCanonical(canonicalize(value));
 }
 
 export function digest(value) {

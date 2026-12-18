@@ -37,6 +37,14 @@ const FORMULA_LOCK = Object.freeze(['id', 'stack', 'policy', 'nodules', 'dualSto
 const FORMULA_MUTABLE = Object.freeze(['version', 'title', 'spawnRules', 'parameters']);
 const MAX_RESTORE_DEPTH = 32;
 
+function normalizeSpawnCeiling(ceiling) {
+  if (ceiling == null) return null;
+  if (!Number.isInteger(ceiling.maxDepth) || ceiling.maxDepth < 0 || !Number.isInteger(ceiling.maxChildren) || ceiling.maxChildren < 0) {
+    throw new Error('Spawn ceiling must record non-negative integer limits');
+  }
+  return { maxDepth: ceiling.maxDepth, maxChildren: ceiling.maxChildren };
+}
+
 function assertSnapshotBounds(snapshot, depth, seen) {
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
     throw new Error('Unknown genesis snapshot');
@@ -55,12 +63,22 @@ export class ComponentStore {
     this._byEntity = new Map();
   }
 
-  set(entityId, data) {
+  assign(entityId, data) {
     if (!Number.isInteger(entityId) || entityId < 0) {
       throw new Error('EntityId must be a non-negative integer');
     }
     this._byEntity.set(entityId, data);
     return data;
+  }
+
+  set(entityId, data) {
+    if (this.type === 'NestedWorld') {
+      throw new Error('NestedWorld admission is only available through commitPreview');
+    }
+    if (this.type === 'ArchetypeTable') {
+      throw new Error('ArchetypeTable is derived for Entity 0');
+    }
+    return this.assign(entityId, data);
   }
 
   get(entityId) {
@@ -133,7 +151,15 @@ export function applyFormulaMutation(formula, mutation = {}) {
     }
     next.spawnRules = { ...next.spawnRules, ...mutation.spawnRules };
   }
-  if (mutation.parameters) {
+  if (mutation.parameters != null) {
+    if (
+      mutation.parameters === null
+      || typeof mutation.parameters !== 'object'
+      || Array.isArray(mutation.parameters)
+      || (Object.getPrototypeOf(mutation.parameters) !== Object.prototype && Object.getPrototypeOf(mutation.parameters) !== null)
+    ) {
+      throw new Error('parameters mutation must be a plain object');
+    }
     next.parameters = { ...(next.parameters || {}), ...mutation.parameters };
   }
   return normalizeFormula(next);
@@ -171,9 +197,11 @@ export class RecursiveWorld {
     origin,
     restore = null,
     restoreDepth = 0,
+    spawnCeiling = null,
   } = {}) {
     this.depth = depth;
     this.parentEntityId = parentEntityId;
+    this.spawnCeiling = normalizeSpawnCeiling(spawnCeiling);
     this.stores = new Map(COMPONENT_TYPES.map((type) => [type, new ComponentStore(type)]));
     this.entities = new Map();
     this.nextId = 1;
@@ -239,8 +267,26 @@ export class RecursiveWorld {
         executionAuthorized: false,
       },
     });
+    this._assertWithinCeiling(formula.spawnRules);
     this.registerSystem(createSelfInspectionSystem());
     this.tick();
+  }
+
+  _assertWithinCeiling(rules) {
+    if (!this.spawnCeiling) return;
+    if (rules.maxDepth > this.spawnCeiling.maxDepth || rules.maxChildren > this.spawnCeiling.maxChildren) {
+      throw new Error('Formula exceeds the inherited spawn ceiling');
+    }
+  }
+
+  _childCeiling() {
+    const rules = this._formula().spawnRules;
+    const ceiling = { maxDepth: rules.maxDepth, maxChildren: rules.maxChildren };
+    if (this.spawnCeiling) {
+      ceiling.maxDepth = Math.min(ceiling.maxDepth, this.spawnCeiling.maxDepth);
+      ceiling.maxChildren = Math.min(ceiling.maxChildren, this.spawnCeiling.maxChildren);
+    }
+    return ceiling;
   }
 
   _alloc(kind) {
@@ -353,7 +399,7 @@ export class RecursiveWorld {
     const archetypes = [...groups.entries()]
       .sort((a, b) => a[0].localeCompare(b[0]))
       .map(([signature, entityIds]) => ({ signature, entityIds: [...entityIds] }));
-    this._raw('ArchetypeTable').set(WORLD_ROOT_ID, { archetypes });
+    this._raw('ArchetypeTable').assign(WORLD_ROOT_ID, { archetypes });
   }
 
   *query(types) {
@@ -401,7 +447,7 @@ export class RecursiveWorld {
         noduleId,
         formulaId: formula.id,
         callable: true,
-        ports: { inputs: catalog.inputs, outputs: catalog.outputs },
+        ports: { inputs: [...catalog.inputs], outputs: [...catalog.outputs] },
       });
     }
   }
@@ -409,6 +455,7 @@ export class RecursiveWorld {
   mutateFormula(patch) {
     const current = this._formula();
     const next = applyFormulaMutation(current, patch);
+    this._assertWithinCeiling(next.spawnRules);
     const receipt = this.chain.append({
       kind: 'genesis.formula.mutate',
       status: 'recorded',
@@ -573,6 +620,7 @@ export class RecursiveWorld {
       name: staged.name,
       depth: this.depth + 1,
       parentEntityId: null,
+      spawnCeiling: this._childCeiling(),
     });
     return { wouldCommit: true, reason: null, snapshot: ephemeral.inspect() };
   }
@@ -600,10 +648,11 @@ export class RecursiveWorld {
         name: staged.name,
         depth: this.depth + 1,
         parentEntityId: entityId,
+        spawnCeiling: this._childCeiling(),
       });
       this.setComponent(entityId, 'SystemTag', { role: 'mirror-workspace', tags: ['nested'], lessonTwo: 'HELD' });
       const nested = this._validateComponent('NestedWorld', { rootId: WORLD_ROOT_ID, world: child });
-      this._raw('NestedWorld').set(entityId, nested);
+      this._raw('NestedWorld').assign(entityId, nested);
       this._rebuildArchetypes();
       this.chain.append({
         kind: 'preview.commit',
@@ -668,6 +717,12 @@ export class RecursiveWorld {
     );
     const maxEntityId = this.entities.size === 0 ? -1 : Math.max(...this.entities.keys());
     push('allocator-ahead', Number.isInteger(this.nextId) && this.nextId > maxEntityId, this.nextId);
+    const ceilingOk = !this.spawnCeiling
+      || (
+        formula.spawnRules.maxDepth <= this.spawnCeiling.maxDepth
+        && formula.spawnRules.maxChildren <= this.spawnCeiling.maxChildren
+      );
+    push('spawn-ceiling', ceilingOk, this.spawnCeiling);
 
     const live = new Map();
     for (const id of this.entities.keys()) {
@@ -693,8 +748,15 @@ export class RecursiveWorld {
     const nestedDetails = [];
     for (const entity of this.query(['NestedWorld'])) {
       const nested = entity.components.NestedWorld;
+      const cap = this._childCeiling();
+      const childCeiling = nested.world?.spawnCeiling;
       const childOk = nested.rootId === WORLD_ROOT_ID
         && nested.world instanceof RecursiveWorld
+        && nested.world.depth === this.depth + 1
+        && nested.world.parentEntityId === entity.id
+        && childCeiling
+        && childCeiling.maxDepth <= cap.maxDepth
+        && childCeiling.maxChildren <= cap.maxChildren
         && nested.world.verifyInvariants().ok;
       if (!childOk) nestedOk = false;
       nestedDetails.push(entity.id);
@@ -789,6 +851,7 @@ export class RecursiveWorld {
         committed: false,
       })),
       receiptChain: this.chain.toSnapshot(),
+      spawnCeiling: this.spawnCeiling,
       policy: { lessonTwo: 'HELD', executionAuthorized: false, autonomousExecution: 'HELD' },
     });
   }
@@ -798,6 +861,7 @@ export class RecursiveWorld {
     const snapshot = structuredClone(data);
     if (snapshot?.schema !== 'GENESIS-ECS/1') throw new Error('Unknown genesis snapshot');
     this.chain = ReceiptChain.fromSnapshot(snapshot.receiptChain);
+    this.spawnCeiling = normalizeSpawnCeiling(snapshot.spawnCeiling);
     this.depth = snapshot.depth;
     this.parentEntityId = snapshot.parentEntityId ?? null;
     const ids = new Set();
@@ -828,6 +892,8 @@ export class RecursiveWorld {
     if (this.chain.boundFormulaDigest() !== digest(rootFormula.data)) {
       throw new Error('Restored formula is not bound to its receipt chain');
     }
+    if (this.depth > 0 && !this.spawnCeiling) throw new Error('Restored child is missing its spawn ceiling');
+    this._assertWithinCeiling(rootFormula.data.spawnRules);
     for (const type of COMPONENT_TYPES) {
       if (type === 'ArchetypeTable' || type === 'NestedWorld') continue;
       for (const row of snapshot.components?.[type] || []) {
@@ -838,7 +904,18 @@ export class RecursiveWorld {
     for (const row of snapshot.components?.NestedWorld || []) {
       ownEntity(row.entityId);
       const child = new RecursiveWorld({ restore: row.data.world, restoreDepth: depth + 1 });
-      this._raw('NestedWorld').set(row.entityId, { rootId: WORLD_ROOT_ID, world: child });
+      if (child.depth !== this.depth + 1 || child.parentEntityId !== row.entityId) {
+        throw new Error('Restored child depth does not follow the host');
+      }
+      const cap = this._childCeiling();
+      if (
+        !child.spawnCeiling
+        || child.spawnCeiling.maxDepth > cap.maxDepth
+        || child.spawnCeiling.maxChildren > cap.maxChildren
+      ) {
+        throw new Error('Restored child exceeds the host spawn ceiling');
+      }
+      this._raw('NestedWorld').assign(row.entityId, { rootId: WORLD_ROOT_ID, world: child });
     }
     this._rebuildArchetypes();
     for (const preview of snapshot.previews || []) {

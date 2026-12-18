@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   WORLD_ROOT_ID,
   RecursiveWorld,
+  ComponentStore,
   createGenesisWorld,
   inspect,
   normalizeFormula,
@@ -514,4 +515,28 @@ test('admission, restore, and formula receipts reject bypasses', () => {
   assert.deepEqual(experience.encoderRetention.words, ['check', 'the', 'receipt']);
   experience.actualOutcome = 'changed';
   assert.equal(guard.experience.actualOutcome, 'verify');
+
+  const host = workplace({ maxDepth: 2, maxChildren: 2 });
+  const child = host.commitPreview(host.spawnMirrorWorkspace({ name: 'bounded' }).previewId, { operator: 'vaughn' });
+  assert.throws(() => child.world.mutateFormula({ spawnRules: { maxDepth: 5 } }), /spawn ceiling/);
+  assert.equal(child.world.store('GenesisFormula').get(0).spawnRules.maxDepth, 2);
+  assert.equal(host.verifyInvariants().ok, true);
+  assert.throws(() => host.mutateFormula({ parameters: 'wider' }), /plain object/);
+  assert.equal(canonical({ 10: 1, 2: 1 }), '{"10":1,"2":1}');
+  assert.throws(() => canonical(new Date('2020-01-01T00:00:00.000Z')), /non-plain/);
+  assert.throws(() => canonical(new Map()), /non-plain/);
+  assert.throws(() => new ComponentStore('NestedWorld').set(1, { rootId: 0, world: host }), /commitPreview/);
+
+  const left = workplace();
+  const right = workplace();
+  const leftBinding = [...left.query(['NoduleBinding'])][0];
+  leftBinding.components.NoduleBinding.ports.inputs.push('tampered');
+  assert.equal([...right.query(['NoduleBinding'])][0].components.NoduleBinding.ports.inputs.includes('tampered'), false);
+  assert.equal(NODULE_IDS.includes('tampered'), false);
+
+  const runtime = createRetroWorkplaceNodules().find((nodule) => nodule.id === 'nodule.runtime.node');
+  runtime.init({ world: host });
+  const version = host.store('GenesisFormula').get(0).version;
+  assert.throws(() => runtime.mutateFormula({ version: 'v'.repeat(2_200_000) }), /4 MiB/);
+  assert.equal(host.store('GenesisFormula').get(0).version, version);
 });

@@ -78,6 +78,7 @@ export interface ExperienceTuple {
 export class ComponentStore {
   type: string;
   readonly size: number;
+  assign(entityId: number, data: Record<string, unknown>): Record<string, unknown>;
   set(entityId: number, data: Record<string, unknown>): Record<string, unknown>;
   get(entityId: number): Record<string, unknown> | undefined;
   has(entityId: number): boolean;
@@ -100,6 +101,7 @@ export interface StructuralSnapshot {
 export class RecursiveWorld {
   depth: number;
   parentEntityId: number | null;
+  spawnCeiling: { maxDepth: number; maxChildren: number } | null;
   chain: ReceiptChain;
   lastInspection: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail: unknown }> } | null;
   constructor(opts?: {
@@ -109,6 +111,7 @@ export class RecursiveWorld {
     parentEntityId?: number | null;
     origin?: string;
     restore?: Record<string, unknown> | null;
+    spawnCeiling?: { maxDepth: number; maxChildren: number } | null;
   });
   store(type: string): ComponentStore;
   query(types: string[]): IterableIterator<{ id: number; components: Record<string, unknown> }>;
