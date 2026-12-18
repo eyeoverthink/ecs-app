@@ -97,8 +97,15 @@ export function canonicalize(value) {
     return value;
   }
   if (Array.isArray(value)) return value.map((item) => canonicalize(item));
-  const out = {};
-  for (const key of Object.keys(value).sort()) out[key] = canonicalize(value[key]);
+  const out = Object.create(null);
+  for (const key of Object.keys(value).sort()) {
+    Object.defineProperty(out, key, {
+      value: canonicalize(value[key]),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
   return out;
 }
 
@@ -162,7 +169,41 @@ export class ReceiptChain {
     this.artifacts.set(artifact, raw);
     this.rows.push(row);
     this.head = seal;
-    return { seal, row, body };
+    return { seal, row: { ...row }, body };
+  }
+
+  toSnapshot() {
+    return {
+      origin: this.origin,
+      head: this.head,
+      chain: this.rows.map((row) => ({ ...row })),
+      artifacts: Object.fromEntries(this.artifacts),
+      testimony: this.testimony.map((item) => ({ ...item })),
+    };
+  }
+
+  static fromSnapshot(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') throw new Error('snapshot is missing its receipt chain');
+    if (!isHex(snapshot.origin, 32) || !isHex(snapshot.head, 64)) throw new Error('invalid chain ID');
+    const chain = new ReceiptChain({ origin: snapshot.origin });
+    const rows = Array.isArray(snapshot.chain) ? snapshot.chain : [];
+    if (rows.length === 0) {
+      if (snapshot.head !== GENESIS_LINK) throw new Error('head mismatch or truncated history');
+      chain.testimony = Array.isArray(snapshot.testimony) ? snapshot.testimony.map((item) => ({ ...item })) : [];
+      return chain;
+    }
+    ReceiptChain.verifyDrop({
+      schema: 'academy.drop/1',
+      origin: snapshot.origin,
+      head: snapshot.head,
+      chain: rows,
+      artifacts: snapshot.artifacts || {},
+    });
+    chain.rows = rows.map((row) => ({ ...row }));
+    chain.head = snapshot.head;
+    chain.artifacts = new Map(Object.entries(snapshot.artifacts || {}));
+    chain.testimony = (snapshot.testimony || []).map((item) => ({ ...item }));
+    return chain;
   }
 
   exportDrop() {
@@ -198,8 +239,13 @@ export class ReceiptChain {
       }
       if (!validTime(row.time)) throw new Error('receipt time');
       const raw = artifacts[row.artifact];
-      if (typeof raw !== 'string' || Buffer.byteLength(raw) !== row.bytes) throw new Error('changed artifact');
+      if (typeof raw !== 'string') throw new Error('changed artifact');
+      const bytes = Buffer.byteLength(raw);
+      if (bytes <= 0 || bytes > 4 * 1024 * 1024 || bytes !== row.bytes) throw new Error('changed artifact');
       const parsed = JSON.parse(raw);
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('expected canonical JSON object');
+      }
       if (canonical(parsed) !== raw || digest(parsed) !== row.artifact) throw new Error('expected canonical JSON object');
       const seal = digest(row);
       prev = seal;
@@ -362,11 +408,24 @@ export function evaluateDualStore({ postgres, mongo, outbox } = {}) {
   if (missingSide && postgres.tombstone !== true && mongo.tombstone !== true) {
     violations.push('orphan-without-tombstone');
   }
-  if (postgres.sidecar && mongo.sidecar && postgres.sidecar.digest !== mongo.sidecar.digest) {
-    violations.push('sidecar-mirror-digest');
+  if (mongo.sidecar) {
+    const postgresDigest = postgres.sidecar && postgres.sidecar.digest;
+    const mongoDigest = mongo.sidecar.digest;
+    if (!postgres.sidecar || postgres.sidecar.source !== 'postgresql' || !postgresDigest || !mongoDigest) {
+      violations.push('sidecar-source');
+    }
+    if (!postgresDigest || !mongoDigest || postgresDigest !== mongoDigest) violations.push('sidecar-mirror-digest');
+  } else if (postgres.sidecar && postgres.sidecar.source !== 'postgresql') {
+    violations.push('sidecar-source');
   }
-  if (postgres.sidecar && postgres.sidecar.source !== 'postgresql') violations.push('sidecar-source');
   return { ok: violations.length === 0, violations };
+}
+
+function workspacePathAllowed(value) {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return false;
+  if (value.startsWith('/') || value.startsWith('\\') || value.startsWith('//')) return false;
+  if (/^[a-zA-Z]:[\\/]/.test(value)) return false;
+  return !value.split(/[/\\]/).includes('..');
 }
 
 function portType(value) {
@@ -471,9 +530,12 @@ const NODULE_DEFS = [
       ]);
       if (!allowed.has(input.capability)) throw new Error(`Unknown sidecar capability: ${input.capability}`);
       if (input.capability === 'workspace-scope') {
-        const rel = String(input.payload.path || '.');
-        const allowedPath = !rel.split(/[/\\]/).includes('..');
-        return { capability: input.capability, executed: false, allowed: allowedPath, lessonTwo: 'HELD' };
+        return {
+          capability: input.capability,
+          executed: false,
+          allowed: workspacePathAllowed(input.payload.path),
+          lessonTwo: 'HELD',
+        };
       }
       if (input.capability === 'propose-formula-mutation') {
         return {
@@ -530,12 +592,18 @@ export const NODULE_CATALOG = Object.freeze(Object.fromEntries(NODULE_DEFS.map((
   outputs: Object.keys(def.outputs),
 }])));
 
+function noduleOrigin(base, noduleId) {
+  if (!base) return undefined;
+  if (!isHex(base, 32)) throw new Error('Chain origin must be 32 hex characters');
+  return digest({ base, noduleId }).slice(0, 32);
+}
+
 export function createNodule(def, { origin } = {}) {
   assertHold(HOLD_POLICY);
   let phase = 'created';
   let ctx = null;
   const receipts = [];
-  const chain = new ReceiptChain({ origin });
+  const chain = new ReceiptChain({ origin: noduleOrigin(origin, def.id) });
 
   function emit(phaseName, input, output, status) {
     const payload = {
@@ -552,6 +620,7 @@ export function createNodule(def, { origin } = {}) {
     const kinds = {
       init: 'nodule.init',
       execute: 'nodule.execute',
+      health: 'nodule.health',
       mutateFormula: 'nodule.mutate-formula',
       teardown: 'nodule.teardown',
     };
@@ -576,7 +645,7 @@ export function createNodule(def, { origin } = {}) {
 
   return {
     id: def.id,
-    ports: { inputs: def.inputs, outputs: def.outputs },
+    ports: { inputs: structuredClone(def.inputs), outputs: structuredClone(def.outputs) },
     get phase() { return phase; },
     get receipts() { return receipts.slice(); },
     get chain() { return chain; },
@@ -602,7 +671,7 @@ export function createNodule(def, { origin } = {}) {
       return { output, receipt };
     },
     health() {
-      return {
+      const result = {
         ok: phase === 'ready' || phase === 'executed',
         phase,
         id: def.id,
@@ -610,7 +679,11 @@ export function createNodule(def, { origin } = {}) {
         executionAuthorized: false,
         autonomousExecution: 'HELD',
         teachingAuthority: false,
+        promotion: false,
+        executed: false,
+        mode: 'research-replay',
       };
+      return { ...result, receipt: emit('health', null, result, 'recorded') };
     },
     mutateFormula(patch) {
       if (phase === 'created' || phase === 'torn-down') {
@@ -619,7 +692,10 @@ export function createNodule(def, { origin } = {}) {
       if (patch && Object.prototype.hasOwnProperty.call(patch, 'policy')) {
         throw new Error('GenesisFormula field cannot be mutated: policy');
       }
-      const formula = ctx?.world?.mutateFormula ? ctx.world.mutateFormula(patch) : null;
+      if (typeof ctx?.world?.mutateFormula !== 'function') {
+        throw new Error(`Nodule ${def.id} is not bound to a world`);
+      }
+      const formula = ctx.world.mutateFormula(patch);
       const receipt = emit('mutateFormula', patch, { version: formula?.formula?.version ?? null, lessonTwo: 'HELD' }, 'recorded');
       return { formula, receipt };
     },

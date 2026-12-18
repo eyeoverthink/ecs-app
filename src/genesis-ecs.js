@@ -10,6 +10,7 @@ import {
   ReceiptChain,
   assertHold,
   canonicalize,
+  digest,
 } from './nodule-contract.js';
 
 export const WORLD_ROOT_ID = 0;
@@ -209,24 +210,39 @@ export class RecursiveWorld {
     if (!this.entities.has(entityId)) throw new Error(`Unknown entity: ${entityId}`);
     for (const store of this.stores.values()) store.delete(entityId);
     this.entities.delete(entityId);
+    for (const [previewId, staged] of this.previews) {
+      if (staged.entityId === entityId) this.previews.delete(previewId);
+    }
     this._rebuildArchetypes();
   }
 
   setComponent(entityId, type, data) {
     if (!this.entities.has(entityId)) throw new Error(`Unknown entity: ${entityId}`);
-    this._validateComponent(type, data);
-    this.store(type).set(entityId, data);
+    const stored = this._validateComponent(type, data);
+    this.store(type).set(entityId, stored);
     if (type !== 'ArchetypeTable') this._rebuildArchetypes();
-    return data;
+    return stored;
+  }
+
+  _containsWorld(candidate, target, seen = new Set()) {
+    if (!(candidate instanceof RecursiveWorld)) return false;
+    if (candidate === target) return true;
+    if (seen.has(candidate)) return false;
+    seen.add(candidate);
+    for (const [, nested] of candidate.store('NestedWorld').entries()) {
+      if (this._containsWorld(nested?.world, target, seen)) return true;
+    }
+    return false;
   }
 
   _validateComponent(type, data) {
     if (data === null || typeof data !== 'object' || Array.isArray(data)) {
       throw new Error(`${type} component must be an object`);
     }
-    if (type === 'GenesisFormula') normalizeFormula(data);
-    if (type === 'WorldMetadata' && data.rootId !== WORLD_ROOT_ID) {
-      throw new Error('WorldMetadata.rootId must be 0');
+    if (type === 'GenesisFormula') return normalizeFormula(data);
+    if (type === 'WorldMetadata') {
+      if (data.rootId !== WORLD_ROOT_ID) throw new Error('WorldMetadata.rootId must be 0');
+      return data;
     }
     if (type === 'NestedWorld') {
       if (data.rootId !== WORLD_ROOT_ID) throw new Error('NestedWorld.rootId must be 0');
@@ -234,7 +250,12 @@ export class RecursiveWorld {
       if (data.world.store('WorldMetadata').get(WORLD_ROOT_ID)?.rootId !== WORLD_ROOT_ID) {
         throw new Error('Nested world root must be Entity 0');
       }
+      if (data.world === this || this._containsWorld(data.world, this)) {
+        throw new Error('NestedWorld cycle rejected');
+      }
+      return { rootId: WORLD_ROOT_ID, world: data.world };
     }
+    return data;
   }
 
   _rebuildArchetypes() {
@@ -304,20 +325,31 @@ export class RecursiveWorld {
   mutateFormula(patch) {
     const current = this._formula();
     const next = applyFormulaMutation(current, patch);
-    this.store('GenesisFormula').set(WORLD_ROOT_ID, next);
-    this._rebuildArchetypes();
-    if (next.spawnRules.autoMaterializeNodules) this.materializeNodules(next);
     const receipt = this.chain.append({
       kind: 'genesis.formula.mutate',
       status: 'recorded',
       body: {
-        from: current.version,
-        to: next.version,
+        from: this._formulaIdentity(current),
+        to: this._formulaIdentity(next),
         lessonTwo: 'HELD',
         executionAuthorized: false,
       },
     });
+    this.store('GenesisFormula').set(WORLD_ROOT_ID, next);
+    this._rebuildArchetypes();
+    if (next.spawnRules.autoMaterializeNodules) this.materializeNodules(next);
     return { formula: next, receipt };
+  }
+
+  _formulaIdentity(formula) {
+    return {
+      id: formula.id,
+      version: formula.version,
+      title: formula.title ?? null,
+      spawnRules: formula.spawnRules,
+      parameters: formula.parameters ?? null,
+      digest: digest(formula),
+    };
   }
 
   spawnMirrorWorkspace(opts = {}) {
@@ -375,7 +407,11 @@ export class RecursiveWorld {
     }
     if (next.version != null) next.version = String(next.version);
     const patch = canonicalize(next);
-    applyFormulaMutation(this._formula(), patch);
+    const proposed = applyFormulaMutation(this._formula(), patch);
+    const hostRules = this._formula().spawnRules;
+    if (proposed.spawnRules.maxDepth > hostRules.maxDepth || proposed.spawnRules.maxChildren > hostRules.maxChildren) {
+      throw new Error('Preview cannot loosen child spawn limits above the host');
+    }
     return patch;
   }
 
@@ -461,32 +497,49 @@ export class RecursiveWorld {
     }
     const formula = applyFormulaMutation(this._formula(), staged.proposedMutation);
     const entityId = this._alloc('mirror-workspace');
-    const child = new RecursiveWorld({
-      formula,
-      name: staged.name,
-      depth: this.depth + 1,
-      parentEntityId: entityId,
-    });
-    this.setComponent(entityId, 'SystemTag', { role: 'mirror-workspace', tags: ['nested'], lessonTwo: 'HELD' });
-    this.setComponent(entityId, 'NestedWorld', { rootId: WORLD_ROOT_ID, world: child });
+    let child;
+    try {
+      child = new RecursiveWorld({
+        formula,
+        name: staged.name,
+        depth: this.depth + 1,
+        parentEntityId: entityId,
+      });
+      this.setComponent(entityId, 'SystemTag', { role: 'mirror-workspace', tags: ['nested'], lessonTwo: 'HELD' });
+      this.setComponent(entityId, 'NestedWorld', { rootId: WORLD_ROOT_ID, world: child });
+      this.chain.append({
+        kind: 'preview.commit',
+        status: 'recorded',
+        body: {
+          previewId,
+          entityId,
+          operator: operator.trim(),
+          formula: this._formulaIdentity(formula),
+          autoCommit: false,
+          executionAuthorized: false,
+          lessonTwo: 'HELD',
+        },
+      });
+    } catch (err) {
+      this.store('NestedWorld').delete(entityId);
+      this.store('SystemTag').delete(entityId);
+      this.entities.delete(entityId);
+      this.nextId = entityId;
+      staged.status = 'preview';
+      staged.committed = false;
+      staged.operator = null;
+      staged.entityId = null;
+      staged.autoCommit = false;
+      staged.triggered = false;
+      this._rebuildArchetypes();
+      throw err;
+    }
     staged.status = 'committed';
     staged.committed = true;
     staged.operator = operator.trim();
     staged.entityId = entityId;
     staged.triggered = false;
     staged.autoCommit = false;
-    this.chain.append({
-      kind: 'preview.commit',
-      status: 'recorded',
-      body: {
-        previewId,
-        entityId,
-        operator: staged.operator,
-        autoCommit: false,
-        executionAuthorized: false,
-        lessonTwo: 'HELD',
-      },
-    });
     return { ...this._previewView(staged), world: child };
   }
 
@@ -616,7 +669,7 @@ export class RecursiveWorld {
         }
       }
     }
-    return {
+    return structuredClone({
       schema: 'GENESIS-ECS/1',
       depth: this.depth,
       nextId: this.nextId,
@@ -631,28 +684,35 @@ export class RecursiveWorld {
         autoCommit: false,
         committed: false,
       })),
+      receiptChain: this.chain.toSnapshot(),
       policy: { lessonTwo: 'HELD', executionAuthorized: false, autonomousExecution: 'HELD' },
-    };
+    });
   }
 
   _restore(data) {
-    if (data?.schema !== 'GENESIS-ECS/1') throw new Error('Unknown genesis snapshot');
-    this.depth = data.depth;
-    this.parentEntityId = data.parentEntityId ?? null;
-    this.nextId = data.nextId;
-    for (const entity of data.entities) {
+    const snapshot = structuredClone(data);
+    if (snapshot?.schema !== 'GENESIS-ECS/1') throw new Error('Unknown genesis snapshot');
+    this.chain = ReceiptChain.fromSnapshot(snapshot.receiptChain);
+    this.depth = snapshot.depth;
+    this.parentEntityId = snapshot.parentEntityId ?? null;
+    this.nextId = snapshot.nextId;
+    for (const entity of snapshot.entities || []) {
       this.entities.set(entity.id, { id: entity.id, kind: entity.kind, alive: true });
     }
+    const formulaRows = snapshot.components?.GenesisFormula || [];
+    const rootFormula = formulaRows.find((row) => row.entityId === WORLD_ROOT_ID);
+    if (!rootFormula) throw new Error('Entity 0 is missing GenesisFormula');
+    rootFormula.data = normalizeFormula(rootFormula.data);
     for (const type of COMPONENT_TYPES) {
       if (type === 'ArchetypeTable' || type === 'NestedWorld') continue;
-      for (const row of data.components[type] || []) this.store(type).set(row.entityId, row.data);
+      for (const row of snapshot.components?.[type] || []) this.store(type).set(row.entityId, row.data);
     }
-    for (const row of data.components.NestedWorld || []) {
+    for (const row of snapshot.components?.NestedWorld || []) {
       const child = new RecursiveWorld({ restore: row.data.world });
       this.store('NestedWorld').set(row.entityId, { rootId: WORLD_ROOT_ID, world: child });
     }
     this._rebuildArchetypes();
-    for (const preview of data.previews || []) {
+    for (const preview of snapshot.previews || []) {
       this.previews.set(preview.previewId, {
         previewId: preview.previewId,
         name: preview.name,
@@ -667,6 +727,11 @@ export class RecursiveWorld {
       });
     }
     this.registerSystem(createSelfInspectionSystem());
+    const report = this.verifyInvariants();
+    if (!report.ok) {
+      const failed = report.checks.filter((check) => !check.ok).map((check) => check.name);
+      throw new Error(`Restored world failed invariants: ${failed.join(', ')}`);
+    }
   }
 
   static deserialize(data) {

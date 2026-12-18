@@ -201,6 +201,12 @@ export class EcsWorld {
   askHelpAgent(question) {
     const q = String(question ?? '').toLowerCase();
     const active = Object.entries(this.components).filter(([, c]) => c.enabled).map(([k]) => k);
+    if (q.includes('genesis') || q.includes('nodule') || q.includes('article vi') || q.includes('preview delay')) {
+      return {
+        answer: 'Genesis-rooted recursive ECS keeps Entity 0, mirror workspaces, and the 9-nodule MERN + PostgreSQL retro workplace. Lesson Two and autonomous execution are HELD. Preview delay never auto-commits. See docs/NODULAR_MERN_PG_GENESIS_SPEC.md.',
+        activeComponents: active,
+      };
+    }
     if (q.includes('mcp') || q.includes('agent')) {
       return {
         answer: `MCP is ${this.components.mcp.enabled ? 'ENABLED' : 'DISABLED'}. Connect Claude Code, Cursor, or Codex with: npx -y @eyeoverthink/ecs-app mcp. Exposes 5 tools: ecs_list_entities, ecs_upsert_entity, ecs_toggle_component, ecs_read_file, ecs_help.`,
@@ -210,12 +216,6 @@ export class EcsWorld {
     if (q.includes('security') || q.includes('secret') || q.includes('receipt') || q.includes('auth')) {
       return {
         answer: `Security uses @eyeoverthink/sva-gate (StreamSealGuard + scanInjection + pinned Ed25519 SVA-ER/1 receipts). Active public key: ${this.keypair.publicKeyHex.slice(0, 16)}... Recorded ${this.receipts.length} signed mutation receipt(s).`,
-        activeComponents: active,
-      };
-    }
-    if (q.includes('genesis') || q.includes('nodule') || q.includes('article vi') || q.includes('preview delay')) {
-      return {
-        answer: 'Genesis-rooted recursive ECS keeps Entity 0, mirror workspaces, and the 9-nodule MERN + PostgreSQL retro workplace. Lesson Two and autonomous execution are HELD. Preview delay never auto-commits. See docs/NODULAR_MERN_PG_GENESIS_SPEC.md.',
         activeComponents: active,
       };
     }

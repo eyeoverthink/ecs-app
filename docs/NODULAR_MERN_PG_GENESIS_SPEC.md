@@ -25,7 +25,7 @@ Lineage for the hold, the independent-judgment seal, and the testimony chain:
 
 ## 2. The nine nodules
 
-Each nodule is built with `createNodule()` / `createRetroWorkplaceNodules()` and exposes the same hooks: `init()`, `execute()`, `health()`, `mutateFormula()`, and `teardown()`. Ports are checked before and after `execute()`. Every hook appends a SHA-256 receipt. `execute()` is recorded with status `held`. Outputs that set `executionAuthorized: true` are rejected.
+Each nodule is built with `createNodule()` / `createRetroWorkplaceNodules()` and exposes the same hooks: `init()`, `execute()`, `health()`, `mutateFormula()`, and `teardown()`. Ports are checked before and after `execute()`. Every hook, including `health()`, appends a SHA-256 receipt. `execute()` is recorded with status `held`. Outputs that set `executionAuthorized: true` are rejected. A shared base origin is mixed with the nodule id so the nine chains do not fork one origin. `mutateFormula()` throws unless the nodule was bound to a world.
 
 | Nodule | Role | Input ports | Output ports |
 |---|---|---|---|
@@ -52,7 +52,7 @@ The runtime nodule always returns `accepted: false`. The auth nodule always retu
 5. MongoDB is the blob source (`blobSource: "mongodb"`).
 6. A commit needs both `ack` flags, or a PostgreSQL outbox row with `status: "pending"` for the same `entityId`.
 7. A missing side is an orphan unless either side carries `tombstone: true`.
-8. Sidecar memory is sourced from PostgreSQL. A Mongo sidecar mirror must carry the same digest.
+8. Sidecar memory is sourced from PostgreSQL. A Mongo sidecar mirror requires a PostgreSQL sidecar whose source is `postgresql` and whose non-empty digest matches.
 
 ## 4. Persistent sidecar
 
@@ -66,7 +66,7 @@ Allowed capabilities:
 | `introspect-schema` | Entity 0 and the live formula id |
 | `health-sweep` | Lesson Two and autonomous execution still `HELD` |
 | `propose-formula-mutation` | A staged patch with `committed: false` and `autoCommit: false`. The host formula is not changed. |
-| `workspace-scope` | Path check. Any `..` segment is refused. |
+| `workspace-scope` | Path check. `..`, absolute paths, drive-qualified paths, UNC paths, and NUL bytes are refused. |
 | `receipt-turn` | Names the SHA-256 receipt algorithm |
 
 Refused capabilities: `lesson-two`, `promote`, `teach`, `execute-tool`, and `autonomous`. Calling one throws and leaves the hold in place.
@@ -107,7 +107,7 @@ Any other entity may carry `NestedWorld`:
 Entity → NestedWorld → RecursiveWorld(rootId = 0)
 ```
 
-The child is a `RecursiveWorld`. It uses the same `query`, system tick, `serialize` / `deserialize`, and `inspect` path as the host. Its own Entity 0 is not the parent's Entity 0. Serialization writes the child with `serialize()` and restores it with `RecursiveWorld.deserialize()`.
+The child is a `RecursiveWorld`. It uses the same `query`, system tick, `serialize` / `deserialize`, and `inspect` path as the host. Its own Entity 0 is not the parent's Entity 0. A `NestedWorld` link that points at the host, or at a world that already contains the host, is rejected. Serialization writes the child with `serialize()` and restores it with `RecursiveWorld.deserialize()`. The snapshot is a deep copy and includes each world's receipt chain (`origin`, `head`, rows, and artifacts). Restore clones that payload, normalizes Entity 0's formula, verifies the chain, and refuses a world whose invariants fail.
 
 ### `spawnMirrorWorkspace()`
 
@@ -118,7 +118,7 @@ Calling `spawnMirrorWorkspace()` does **not** attach a child. It opens a preview
 - `committed: false`
 - `triggered: false`
 
-`editPreview()` replaces the proposed formula patch. `replayPreview()` builds an ephemeral child, returns its `inspect()` snapshot, and leaves the host formula and the `NestedWorld` store untouched. `elapsePreviewDelay(ms)` only records that time was observed. It does not schedule work and it does not commit. Passing `autoCommit: true`, `commit: true`, or `delayMs` into `spawnMirrorWorkspace()` throws.
+`editPreview()` replaces the proposed formula patch. A preview may tighten the child's `maxDepth` or `maxChildren`. It cannot raise either limit above the host. `replayPreview()` builds an ephemeral child, returns its `inspect()` snapshot, and leaves the host formula and the `NestedWorld` store untouched. `elapsePreviewDelay(ms)` only records that time was observed. It does not schedule work and it does not commit. Passing `autoCommit: true`, `commit: true`, or `delayMs` into `spawnMirrorWorkspace()` throws.
 
 `commitPreview(previewId, { operator })` is the only attach path. `operator` must be a non-empty string. The host's current `spawnRules` decide admission:
 
@@ -181,7 +181,7 @@ Receipt rows use the G50.1h field set `academy.receipt/1`:
 
 `schema`, `origin`, `seq`, `prev`, `kind`, `status`, `time`, `release`, `artifact`, `bytes`
 
-The genesis link is 64 zeroes. `prev` of the first row is that link. Each later `prev` is the SHA-256 of the previous canonical row. The artifact is the SHA-256 of the canonical JSON body. Canonical JSON sorts keys, rejects non-finite numbers, and uses UTF-8. Status is `pass`, `fail`, `held`, or `recorded`. A nodule `execute` and a preview replay are `held`. An operator commit of a mirror is `recorded`. Neither status authorizes execution.
+The genesis link is 64 zeroes. `prev` of the first row is that link. Each later `prev` is the SHA-256 of the previous canonical row. The artifact is the SHA-256 of the canonical JSON body. Canonical JSON sorts keys, keeps keys such as `__proto__` as own data, rejects non-finite numbers, and uses UTF-8. Returned receipt rows are copies. Verification rejects bodies over 4 MiB and rejects arrays, scalars, and `null`. Status is `pass`, `fail`, `held`, or `recorded`. A nodule `execute` and a preview replay are `held`. An operator commit of a mirror is `recorded` and binds the child formula digest. Formula publication and mirror attachment happen only after that receipt is stored. Neither status authorizes execution.
 
 `exportDrop()` returns an `academy.drop/1` object `{ schema, origin, head, chain, artifacts }` for offline review. `verifyDrop()` checks the chain, the head, and the canonical artifacts. `importTestimony()` refuses a chain whose origin is the importer's own origin. Imported drops are marked `local: false`, `executed: false`, `executionAuthorized: false`, and `lessonTwo: "HELD"`. Import does not call `execute()`, does not spawn a mirror, and does not clear the hold. A hash match is testimony about bytes. It is not authorship, hardware certification, or permission to start Lesson Two or G50.5.
 

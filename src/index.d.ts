@@ -199,7 +199,7 @@ export interface EcsNodule {
   readonly chain: ReceiptChain;
   init(ctx?: Record<string, unknown>): NoduleReceipt;
   execute(input: Record<string, unknown>): { output: Record<string, unknown>; receipt: NoduleReceipt };
-  health(): { ok: boolean; phase: string; id: string; lessonTwo: 'HELD'; executionAuthorized: false; autonomousExecution: 'HELD'; teachingAuthority: false };
+  health(): { ok: boolean; phase: string; id: string; lessonTwo: 'HELD'; executionAuthorized: false; autonomousExecution: 'HELD'; teachingAuthority: false; promotion: false; executed: false; mode: 'research-replay'; receipt: NoduleReceipt };
   mutateFormula(patch: Record<string, unknown>): { formula: { formula: GenesisFormula; receipt: ChainEntry } | null; receipt: NoduleReceipt };
   teardown(): NoduleReceipt;
 }

@@ -15,6 +15,7 @@ import {
   projectEncoder,
   ReceiptChain,
   evaluateDualStore,
+  canonical,
   digest,
   EcsWorld,
 } from '../src/index.js';
@@ -302,4 +303,125 @@ test('the in-app help agent points at the genesis spec without releasing the hol
   assert.match(answer.answer, /NODULAR_MERN_PG_GENESIS_SPEC\.md/);
   assert.match(answer.answer, /HELD/);
   assert.match(answer.answer, /never auto-commits/);
+
+  const nodule = world.askHelpAgent('How does the nodule agent sidecar work?');
+  assert.match(nodule.answer, /NODULAR_MERN_PG_GENESIS_SPEC\.md/);
+  assert.doesNotMatch(nodule.answer, /Ed25519/);
+
+  const article = world.askHelpAgent('How are Article VI receipts sealed?');
+  assert.match(article.answer, /NODULAR_MERN_PG_GENESIS_SPEC\.md/);
+  assert.match(article.answer, /HELD/);
+  assert.doesNotMatch(article.answer, /Ed25519/);
+});
+
+test('formula stores, cycles, receipts, and snapshots stay consistent', () => {
+  const world = workplace({ maxDepth: 1, maxChildren: 1 });
+  const bare = structuredClone(world.store('GenesisFormula').get(0));
+  delete bare.policy;
+  world.setComponent(0, 'GenesisFormula', bare);
+  assert.equal(world.store('GenesisFormula').get(0).policy.lessonTwo, 'HELD');
+  world.tick();
+  assert.equal(world.lastInspection.ok, true);
+
+  const noduleId = [...world.query(['NoduleBinding'])][0].id;
+  assert.throws(() => world.setComponent(noduleId, 'NestedWorld', { rootId: 0, world }), /cycle/);
+
+  assert.throws(
+    () => world.spawnMirrorWorkspace({ mutation: { spawnRules: { maxDepth: 3 } } }),
+    /loosen/,
+  );
+  assert.throws(
+    () => world.spawnMirrorWorkspace({ mutation: { spawnRules: { maxChildren: 4 } } }),
+    /loosen/,
+  );
+
+  const version = world.store('GenesisFormula').get(0).version;
+  const rowsBefore = world.chain.rows.length;
+  assert.throws(() => world.mutateFormula({ version: 'v'.repeat(4_500_000) }), /4 MiB/);
+  assert.equal(world.store('GenesisFormula').get(0).version, version);
+  assert.equal(world.chain.rows.length, rowsBefore);
+
+  world.mutateFormula({ version: '1.1.0', title: 'Receipt first' });
+  const snap = world.serialize();
+  const forRestore = structuredClone(snap);
+  snap.components.GenesisFormula[0].data.version = '9.9.9';
+  assert.equal(world.store('GenesisFormula').get(0).version, '1.1.0');
+  const left = RecursiveWorld.deserialize(forRestore);
+  const right = RecursiveWorld.deserialize(forRestore);
+  assert.equal(left.chain.origin, world.chain.origin);
+  assert.equal(left.chain.head, world.chain.head);
+  assert.equal(left.chain.rows.length, world.chain.rows.length);
+  left.store('WorldMetadata').get(0).name = 'changed-copy';
+  assert.notEqual(right.store('WorldMetadata').get(0).name, 'changed-copy');
+
+  const staged = world.spawnMirrorWorkspace({ mutation: { version: 'v'.repeat(4_500_000) } });
+  const stagedRows = world.chain.rows.length;
+  assert.throws(() => world.commitPreview(staged.previewId, { operator: 'vaughn' }), /4 MiB/);
+  assert.equal([...world.query(['NestedWorld'])].length, 0);
+  assert.equal(world.chain.rows.length, stagedRows);
+  assert.equal(world.previews.get(staged.previewId).committed, false);
+
+  const committed = world.commitPreview(
+    world.spawnMirrorWorkspace({ name: 'gone', mutation: { version: '1.1.1' } }).previewId,
+    { operator: 'vaughn' },
+  );
+  world.despawn(committed.entityId);
+  assert.doesNotThrow(() => world.tick());
+  assert.equal([...world.query(['NestedWorld'])].length, 0);
+});
+
+test('nodule chains, paths, sidecars, and canonical objects stay sealed', () => {
+  const [gateway] = createRetroWorkplaceNodules();
+  gateway.init({});
+  const health = gateway.health();
+  assert.equal(health.receipt.phase, 'health');
+  assert.equal(health.receipt.digest.length, 64);
+  assert.equal(health.lessonTwo, 'HELD');
+  assert.equal(health.executionAuthorized, false);
+  assert.throws(() => gateway.mutateFormula({ version: '2.0.0' }), /not bound/);
+  assert.equal(gateway.chain.rows.some((row) => row.kind === 'nodule.mutate-formula'), false);
+
+  const [left] = createRetroWorkplaceNodules();
+  const [right] = createRetroWorkplaceNodules();
+  left.init({});
+  right.init({});
+  left.ports.inputs.method.required = false;
+  assert.throws(() => right.execute({ path: '/api/health' }), /Missing port: method/);
+
+  const nodules = createRetroWorkplaceNodules({ origin: 'ab'.repeat(16) });
+  assert.equal(new Set(nodules.map((nodule) => nodule.chain.origin)).size, 9);
+
+  const world = workplace();
+  const sidecar = createRetroWorkplaceNodules().find((nodule) => nodule.id === 'nodule.agent.sidecar');
+  sidecar.init({ world });
+  assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: '/etc/passwd' } }).output.allowed, false);
+  assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: 'C:\\Windows' } }).output.allowed, false);
+  assert.equal(sidecar.execute({ capability: 'workspace-scope', payload: { path: 'notes/a.txt' } }).output.allowed, true);
+
+  const mongoOnly = evaluateDualStore({
+    postgres: { entityId: 'desk-1', formulaVersion: '1.0.0', roleSource: 'postgresql', ack: true },
+    mongo: { entityId: 'desk-1', formulaVersion: '1.0.0', blobSource: 'mongodb', ack: true, sidecar: { source: 'mongodb', digest: 'abc' } },
+  });
+  assert.equal(mongoOnly.ok, false);
+  assert.ok(mongoOnly.violations.includes('sidecar-source'));
+
+  const origin = 'ab'.repeat(16);
+  const chain = new ReceiptChain({ origin });
+  const entry = chain.append({
+    kind: 'nodule.health',
+    status: 'held',
+    body: { ok: true },
+    time: '2026-12-18T10:41:00.000Z',
+  });
+  entry.row.status = 'pass';
+  assert.equal(chain.rows[0].status, 'held');
+  const drop = chain.exportDrop();
+  drop.artifacts[drop.chain[0].artifact] = '[]';
+  drop.chain[0].bytes = 2;
+  assert.throws(() => ReceiptChain.verifyDrop(drop), /expected canonical JSON object/);
+
+  const parsed = JSON.parse('{"__proto__":{"evidence":"kept"}}');
+  const text = canonical(parsed);
+  assert.match(text, /evidence/);
+  assert.notEqual(digest(parsed), digest({}));
 });
