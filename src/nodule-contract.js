@@ -145,7 +145,19 @@ function isHex(value, size) {
 
 const chainWriters = new Map();
 
+const writerFinalizer = new FinalizationRegistry((origin) => {
+  const chain = chainWriters.get(origin)?.deref();
+  if (!chain) chainWriters.delete(origin);
+});
+
+function sweepWriters() {
+  for (const [origin, ref] of chainWriters) {
+    if (!ref.deref()) chainWriters.delete(origin);
+  }
+}
+
 function liveWriter(origin) {
+  sweepWriters();
   const chain = chainWriters.get(origin)?.deref();
   if (!chain) {
     chainWriters.delete(origin);
@@ -199,15 +211,37 @@ export class ReceiptChain {
       return false;
     }
     chainWriters.set(this.origin, new WeakRef(this));
+    writerFinalizer.register(this, this.origin);
     this.#writer = true;
     return true;
   }
 
   #requireWriter() {
     const current = liveWriter(this.origin);
-    if (!this.#writer || (current && current !== this)) {
-      throw new Error('Receipt chain origin already has a writer');
+    if (this.#writer && current === this) return;
+    if (!current && this.#claimWriter()) return;
+    throw new Error('Receipt chain origin already has a writer');
+  }
+
+  bodies(kind) {
+    const found = [];
+    for (const row of this.#rows) {
+      if (row.kind !== kind) continue;
+      const raw = this.#artifacts.get(row.artifact);
+      if (typeof raw !== 'string') continue;
+      found.push(JSON.parse(raw));
     }
+    return found;
+  }
+
+  latestFormulaMutation() {
+    const found = this.bodies('genesis.formula.mutate');
+    return found.length ? found[found.length - 1] : null;
+  }
+
+  bootstrapFormulaDigest() {
+    const found = this.bodies('genesis.formula.bootstrap');
+    return found[0]?.formula?.digest ?? null;
   }
 
   get rows() {
@@ -249,17 +283,6 @@ export class ReceiptChain {
     this.#rows.push(row);
     this.head = seal;
     return { seal, row: { ...row }, body };
-  }
-
-  dropLastFormulaMutation() {
-    this.#requireWriter();
-    const last = this.#rows[this.#rows.length - 1];
-    if (!last || last.kind !== 'genesis.formula.mutate') {
-      throw new Error('No formula mutation receipt to roll back');
-    }
-    this.#rows.pop();
-    this.#artifacts.delete(last.artifact);
-    this.head = this.#rows.length === 0 ? GENESIS_LINK : digest(this.#rows[this.#rows.length - 1]);
   }
 
   boundFormulaDigest() {
@@ -781,12 +804,12 @@ export function createNodule(def, { origin } = {}) {
       return receipt;
     },
     execute(input) {
-      if (phase !== 'ready' && phase !== 'executed') {
-        throw new Error(`Nodule ${def.id} cannot execute from ${phase}`);
-      }
       assertHold(HOLD_POLICY);
       let output;
       try {
+        if (phase !== 'ready' && phase !== 'executed') {
+          throw new Error(`Nodule ${def.id} cannot execute from ${phase}`);
+        }
         validatePorts(def.inputs, input, `${def.id} input`);
         output = def.execute(input, ctx || {});
         validatePorts(def.outputs, output, `${def.id} output`);
@@ -794,10 +817,19 @@ export function createNodule(def, { origin } = {}) {
           throw new Error('Nodule output cannot authorize execution');
         }
       } catch (err) {
+        const summary = {
+          error: String(err.message).slice(0, 500),
+          lessonTwo: 'HELD',
+          executionAuthorized: false,
+        };
         try {
-          emit('execute', input ?? null, { error: err.message, lessonTwo: 'HELD', executionAuthorized: false }, 'fail');
+          emit('execute', input ?? null, summary, 'fail');
         } catch {
-          // The rejection itself is the result when a failure receipt cannot be stored.
+          try {
+            emit('execute', null, summary, 'fail');
+          } catch {
+            // The rejection itself is the result when even a summary receipt cannot be stored.
+          }
         }
         throw err;
       }
@@ -817,6 +849,7 @@ export function createNodule(def, { origin } = {}) {
         promotion: false,
         executed: false,
         mode: 'research-replay',
+        testimony: true,
       };
       return { ...result, receipt: emit('health', null, result, 'recorded') };
     },

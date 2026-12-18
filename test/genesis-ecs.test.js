@@ -17,6 +17,7 @@ import {
   projectEncoder,
   ReceiptChain,
   evaluateDualStore,
+  assertHold,
   canonical,
   digest,
   EcsWorld,
@@ -539,4 +540,78 @@ test('admission, restore, and formula receipts reject bypasses', () => {
   const version = host.store('GenesisFormula').get(0).version;
   assert.throws(() => runtime.mutateFormula({ version: 'v'.repeat(2_200_000) }), /4 MiB/);
   assert.equal(host.store('GenesisFormula').get(0).version, version);
+
+  const link = host.store('NestedWorld').get(child.entityId);
+  assert.throws(() => { link.world = host; }, TypeError);
+  host.store('GenesisFormula').get(0).version = '9.9.9';
+  assert.throws(() => host.tick(), /formula-receipt-binding/);
+
+  const undone = workplace();
+  const priorFormula = structuredClone(undone.store('GenesisFormula').get(0));
+  undone.mutateFormula({ version: '1.2.0' });
+  const forged = structuredClone(undone.store('GenesisFormula').get(0));
+  forged.id = 'formula.other@9';
+  const before = undone.chain.rows.length;
+  assert.throws(() => undone.undoFormulaMutation(forged), /does not match/);
+  assert.equal(undone.chain.rows.length, before);
+  assert.equal(undone.store('GenesisFormula').get(0).version, '1.2.0');
+  undone.undoFormulaMutation(priorFormula);
+  assert.equal(undone.store('GenesisFormula').get(0).version, priorFormula.version);
+  assert.equal(undone.chain.rows.filter((row) => row.kind === 'genesis.formula.mutate').length, 2);
+
+  assert.throws(() => normalizeFormula({ ...structuredClone(MERN_PG_RETRO_FORMULA), spawnRules: { maxDepth: 33, maxChildren: 1, autoMaterializeNodules: true } }), /restore bound/);
+  const fresh = new ReceiptChain({ origin: '12'.repeat(16) });
+  assert.throws(() => fresh.append({
+    kind: 'nodule.health',
+    status: 'held',
+    body: { toJSON() { return null; } },
+    time: '2026-12-18T12:00:00.000Z',
+  }), /non-plain/);
+
+  const early = createRetroWorkplaceNodules().find((nodule) => nodule.id === 'nodule.runtime.node');
+  assert.throws(() => early.execute({ command: 'start' }), /cannot execute/);
+  assert.equal(early.phase, 'created');
+  assert.equal(early.chain.rows.some((row) => row.kind === 'nodule.execute' && row.status === 'fail'), true);
+  const gateway = createRetroWorkplaceNodules()[0];
+  gateway.init({});
+  assert.equal(assertHold(gateway.health()).testimony, true);
+  assert.throws(() => gateway.execute({ path: 'p'.repeat(4_500_000) }), /Missing port: method/);
+  assert.equal(gateway.chain.rows.some((row) => row.kind === 'nodule.execute' && row.status === 'fail'), true);
+
+  const grafted = workplace({ maxDepth: 0, maxChildren: 0 }).serialize();
+  const donor = workplace({ maxDepth: 1, maxChildren: 1 });
+  const donated = donor.commitPreview(donor.spawnMirrorWorkspace({ name: 'donor' }).previewId, { operator: 'vaughn' });
+  grafted.components.NestedWorld = [{
+    entityId: grafted.nextId,
+    data: { rootId: 0, world: donated.world.serialize() },
+  }];
+  grafted.entities.push({ id: grafted.nextId, kind: 'mirror-workspace' });
+  grafted.nextId += 1;
+  assert.throws(() => RecursiveWorld.deserialize(grafted), /max-children/);
+  const admitted = workplace();
+  const admittedChild = admitted.commitPreview(admitted.spawnMirrorWorkspace({ name: 'kept' }).previewId, { operator: 'vaughn' });
+  const roundTrip = RecursiveWorld.deserialize(admitted.serialize());
+  assert.equal(roundTrip.store('NestedWorld').get(admittedChild.entityId).world.depth, 1);
+  const stolen = workplace().serialize();
+  stolen.components.NestedWorld = [{
+    entityId: stolen.nextId,
+    data: { rootId: 0, world: { ...admittedChild.world.serialize(), parentEntityId: stolen.nextId } },
+  }];
+  stolen.entities.push({ id: stolen.nextId, kind: 'mirror-workspace' });
+  stolen.nextId += 1;
+  assert.throws(() => RecursiveWorld.deserialize(stolen), /operator commit/);
+  const doubled = host.serialize();
+  doubled.components.GenesisFormula.push(structuredClone(doubled.components.GenesisFormula[0]));
+  assert.throws(() => RecursiveWorld.deserialize(doubled), /exactly one GenesisFormula/);
+  const blankTag = workplace().serialize();
+  blankTag.components.SystemTag[0].data = null;
+  assert.throws(() => RecursiveWorld.deserialize(blankTag), /must be an object/);
+  const lateCopy = RecursiveWorld.deserialize(admitted.serialize());
+  assert.throws(() => lateCopy.spawnMirrorWorkspace({ name: 'late' }), /writer/);
+  assert.equal(lateCopy.previews.size, 0);
+  const extra = workplace();
+  const live = extra.store('GenesisFormula').get(0);
+  const beforeDigest = digest(live);
+  assert.throws(() => extra.setComponent(0, 'GenesisFormula', { ...structuredClone(live), note: 'extra' }), /require mutateFormula/);
+  assert.equal(digest(extra.store('GenesisFormula').get(0)), beforeDigest);
 });

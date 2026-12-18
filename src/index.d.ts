@@ -166,8 +166,8 @@ export class ReceiptChain {
   testimony: Array<Record<string, unknown>>;
   constructor(opts?: { origin?: string });
   append(entry: { kind: string; status?: 'pass' | 'fail' | 'held' | 'recorded'; body: Record<string, unknown>; time?: string }): ChainEntry;
-  dropLastFormulaMutation(): void;
   boundFormulaDigest(): string | null;
+  bootstrapFormulaDigest(): string | null;
   exportDrop(): Record<string, unknown>;
   static verifyDrop(drop: Record<string, unknown>): { ok: true; testimony: true; executed: false; executionAuthorized: false; lessonTwo: 'HELD'; autonomousExecution: 'HELD'; head: string; origin: string; local: false };
   importTestimony(drop: Record<string, unknown>): { imported: true; alreadyImported: boolean; ok: true; testimony: true; executed: false; executionAuthorized: false; lessonTwo: 'HELD'; autonomousExecution: 'HELD'; head: string; origin: string; local: false };
@@ -206,7 +206,7 @@ export interface EcsNodule {
   readonly chain: ReceiptChain;
   init(ctx?: Record<string, unknown>): NoduleReceipt;
   execute(input: Record<string, unknown>): { output: Record<string, unknown>; receipt: NoduleReceipt };
-  health(): { ok: boolean; phase: string; id: string; lessonTwo: 'HELD'; executionAuthorized: false; autonomousExecution: 'HELD'; teachingAuthority: false; promotion: false; executed: false; mode: 'research-replay'; receipt: NoduleReceipt };
+  health(): { ok: boolean; phase: string; id: string; lessonTwo: 'HELD'; executionAuthorized: false; autonomousExecution: 'HELD'; teachingAuthority: false; promotion: false; executed: false; mode: 'research-replay'; testimony: true; receipt: NoduleReceipt };
   mutateFormula(patch: Record<string, unknown>): { formula: { formula: GenesisFormula; receipt: ChainEntry } | null; receipt: NoduleReceipt };
   teardown(): NoduleReceipt;
 }
