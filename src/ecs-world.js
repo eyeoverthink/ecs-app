@@ -213,6 +213,12 @@ export class EcsWorld {
         activeComponents: active,
       };
     }
+    if (q.includes('genesis') || q.includes('nodule') || q.includes('article vi') || q.includes('preview delay')) {
+      return {
+        answer: 'Genesis-rooted recursive ECS keeps Entity 0, mirror workspaces, and the 9-nodule MERN + PostgreSQL retro workplace. Lesson Two and autonomous execution are HELD. Preview delay never auto-commits. See docs/NODULAR_MERN_PG_GENESIS_SPEC.md.',
+        activeComponents: active,
+      };
+    }
     if (q.includes('export') || q.includes('save') || q.includes('persist') || q.includes('storage')) {
       return {
         answer: `Your app persists locally at ${this.stateFile} (never expires like a chat artifact). Use GET /api/export or the Export button to download a portable ECS-APP/1 JSON snapshot.`,

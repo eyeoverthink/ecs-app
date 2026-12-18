@@ -1,0 +1,687 @@
+// @eyeoverthink/ecs-app — Genesis-rooted recursive ECS.
+// Entity 0 is the world root. Nested worlds use the same query, system,
+// and serialization mechanics. Preview delay never commits by itself.
+
+import crypto from 'node:crypto';
+import {
+  HOLD_POLICY,
+  MERN_PG_RETRO_FORMULA,
+  NODULE_CATALOG,
+  ReceiptChain,
+  assertHold,
+  canonicalize,
+} from './nodule-contract.js';
+
+export const WORLD_ROOT_ID = 0;
+
+export const COMPONENT_TYPES = Object.freeze([
+  'GenesisFormula',
+  'WorldMetadata',
+  'ArchetypeTable',
+  'SystemTag',
+  'NestedWorld',
+  'NoduleBinding',
+]);
+
+const ROOT_COMPONENTS = Object.freeze([
+  'GenesisFormula',
+  'WorldMetadata',
+  'ArchetypeTable',
+  'SystemTag',
+]);
+
+const FORMULA_LOCK = Object.freeze(['id', 'stack', 'policy', 'nodules', 'dualStore', 'exportTargets', 'lineage']);
+
+export class ComponentStore {
+  constructor(type) {
+    this.type = type;
+    this._byEntity = new Map();
+  }
+
+  set(entityId, data) {
+    if (!Number.isInteger(entityId) || entityId < 0) {
+      throw new Error('EntityId must be a non-negative integer');
+    }
+    this._byEntity.set(entityId, data);
+    return data;
+  }
+
+  get(entityId) {
+    return this._byEntity.get(entityId);
+  }
+
+  has(entityId) {
+    return this._byEntity.has(entityId);
+  }
+
+  delete(entityId) {
+    return this._byEntity.delete(entityId);
+  }
+
+  entries() {
+    return this._byEntity.entries();
+  }
+
+  get size() {
+    return this._byEntity.size;
+  }
+}
+
+export function normalizeFormula(input = MERN_PG_RETRO_FORMULA) {
+  const formula = structuredClone(input);
+  if (!formula.policy) formula.policy = structuredClone(HOLD_POLICY);
+  assertHold(formula.policy);
+  if (typeof formula.id !== 'string' || !formula.id.trim()) throw new Error('GenesisFormula requires an id');
+  if (typeof formula.version !== 'string' || !formula.version.trim()) throw new Error('GenesisFormula requires a version');
+  if (typeof formula.stack !== 'string' || !formula.stack.trim()) throw new Error('GenesisFormula requires a stack');
+  if (!Array.isArray(formula.nodules) || formula.nodules.length === 0) {
+    throw new Error('GenesisFormula requires nodules');
+  }
+  const rules = formula.spawnRules || {};
+  if (!Number.isInteger(rules.maxDepth) || rules.maxDepth < 0) throw new Error('spawnRules.maxDepth must be a non-negative integer');
+  if (!Number.isInteger(rules.maxChildren) || rules.maxChildren < 0) {
+    throw new Error('spawnRules.maxChildren must be a non-negative integer');
+  }
+  formula.spawnRules = {
+    maxDepth: rules.maxDepth,
+    maxChildren: rules.maxChildren,
+    autoMaterializeNodules: rules.autoMaterializeNodules !== false,
+  };
+  return formula;
+}
+
+export function applyFormulaMutation(formula, mutation = {}) {
+  if (mutation === null || typeof mutation !== 'object' || Array.isArray(mutation)) {
+    throw new Error('GenesisFormula mutation must be an object');
+  }
+  for (const key of FORMULA_LOCK) {
+    if (Object.prototype.hasOwnProperty.call(mutation, key)) {
+      throw new Error(`GenesisFormula field cannot be mutated: ${key}`);
+    }
+  }
+  const next = normalizeFormula(formula);
+  if (mutation.version != null) next.version = String(mutation.version);
+  if (mutation.title != null) next.title = String(mutation.title);
+  if (mutation.spawnRules) {
+    if (typeof mutation.spawnRules !== 'object' || Array.isArray(mutation.spawnRules)) {
+      throw new Error('spawnRules mutation must be an object');
+    }
+    next.spawnRules = { ...next.spawnRules, ...mutation.spawnRules };
+  }
+  if (mutation.parameters) {
+    next.parameters = { ...(next.parameters || {}), ...mutation.parameters };
+  }
+  return normalizeFormula(next);
+}
+
+function createSelfInspectionSystem() {
+  return {
+    name: 'self-inspection',
+    reads: ROOT_COMPONENTS,
+    run(world, entities) {
+      let root = null;
+      for (const entity of entities) {
+        if (entity.id === WORLD_ROOT_ID) root = entity;
+      }
+      if (!root) throw new Error('Self-inspection failed: Entity 0 not visible to ECS iterator');
+      const formula = root.components.GenesisFormula;
+      if (formula.spawnRules.autoMaterializeNodules) world.materializeNodules(formula);
+      const report = world.verifyInvariants();
+      world.lastInspection = report;
+      if (!report.ok) {
+        const failed = report.checks.filter((check) => !check.ok).map((check) => check.name);
+        throw new Error(`Self-inspection failed invariants: ${failed.join(', ')}`);
+      }
+      return report;
+    },
+  };
+}
+
+export class RecursiveWorld {
+  constructor({
+    formula = MERN_PG_RETRO_FORMULA,
+    name = 'mern-pg-retro-workplace',
+    depth = 0,
+    parentEntityId = null,
+    origin,
+    restore = null,
+  } = {}) {
+    this.depth = depth;
+    this.parentEntityId = parentEntityId;
+    this.stores = new Map(COMPONENT_TYPES.map((type) => [type, new ComponentStore(type)]));
+    this.entities = new Map();
+    this.nextId = 1;
+    this.systems = [];
+    this.previews = new Map();
+    this.lastInspection = null;
+    this.chain = new ReceiptChain({ origin });
+    if (restore) {
+      this._restore(restore);
+      return;
+    }
+    this._bootstrap(normalizeFormula(formula), name);
+  }
+
+  store(type) {
+    if (!this.stores.has(type)) throw new Error(`Unknown component store: ${type}`);
+    return this.stores.get(type);
+  }
+
+  _formula() {
+    const formula = this.store('GenesisFormula').get(WORLD_ROOT_ID);
+    if (!formula) throw new Error('Entity 0 is missing GenesisFormula');
+    return formula;
+  }
+
+  _bootstrap(formula, name) {
+    this.entities.set(WORLD_ROOT_ID, { id: WORLD_ROOT_ID, kind: 'world-root', alive: true });
+    this.store('GenesisFormula').set(WORLD_ROOT_ID, formula);
+    this.store('WorldMetadata').set(WORLD_ROOT_ID, {
+      name,
+      stack: formula.stack,
+      formulaId: formula.id,
+      depth: this.depth,
+      rootId: WORLD_ROOT_ID,
+      parentEntityId: this.parentEntityId,
+      createdAt: new Date().toISOString(),
+    });
+    this.store('SystemTag').set(WORLD_ROOT_ID, {
+      role: 'world-root',
+      tags: ['self-inspect', 'genesis'],
+      lessonTwo: 'HELD',
+    });
+    this._rebuildArchetypes();
+    this.registerSystem(createSelfInspectionSystem());
+    this.tick();
+  }
+
+  _alloc(kind) {
+    const id = this.nextId;
+    this.nextId += 1;
+    this.entities.set(id, { id, kind, alive: true });
+    return id;
+  }
+
+  despawn(entityId) {
+    if (entityId === WORLD_ROOT_ID) {
+      throw new Error('Entity 0 is the world root and cannot be removed');
+    }
+    if (!this.entities.has(entityId)) throw new Error(`Unknown entity: ${entityId}`);
+    for (const store of this.stores.values()) store.delete(entityId);
+    this.entities.delete(entityId);
+    this._rebuildArchetypes();
+  }
+
+  setComponent(entityId, type, data) {
+    if (!this.entities.has(entityId)) throw new Error(`Unknown entity: ${entityId}`);
+    this._validateComponent(type, data);
+    this.store(type).set(entityId, data);
+    if (type !== 'ArchetypeTable') this._rebuildArchetypes();
+    return data;
+  }
+
+  _validateComponent(type, data) {
+    if (data === null || typeof data !== 'object' || Array.isArray(data)) {
+      throw new Error(`${type} component must be an object`);
+    }
+    if (type === 'GenesisFormula') normalizeFormula(data);
+    if (type === 'WorldMetadata' && data.rootId !== WORLD_ROOT_ID) {
+      throw new Error('WorldMetadata.rootId must be 0');
+    }
+    if (type === 'NestedWorld') {
+      if (data.rootId !== WORLD_ROOT_ID) throw new Error('NestedWorld.rootId must be 0');
+      if (!(data.world instanceof RecursiveWorld)) throw new Error('NestedWorld.world must be a RecursiveWorld');
+      if (data.world.store('WorldMetadata').get(WORLD_ROOT_ID)?.rootId !== WORLD_ROOT_ID) {
+        throw new Error('Nested world root must be Entity 0');
+      }
+    }
+  }
+
+  _rebuildArchetypes() {
+    const groups = new Map();
+    for (const id of this.entities.keys()) {
+      const names = COMPONENT_TYPES.filter((type) => {
+        if (type === 'ArchetypeTable') return id === WORLD_ROOT_ID;
+        return this.store(type).has(id);
+      }).sort();
+      const signature = names.join('+');
+      if (!groups.has(signature)) groups.set(signature, []);
+      groups.get(signature).push(id);
+    }
+    const archetypes = [...groups.entries()]
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([signature, entityIds]) => ({ signature, entityIds: [...entityIds] }));
+    this.store('ArchetypeTable').set(WORLD_ROOT_ID, { archetypes });
+  }
+
+  *query(types) {
+    if (!Array.isArray(types) || types.length === 0) throw new Error('query requires component types');
+    const [first, ...rest] = types;
+    for (const [id] of this.store(first).entries()) {
+      if (rest.every((type) => this.store(type).has(id))) {
+        const components = {};
+        for (const type of types) components[type] = this.store(type).get(id);
+        yield { id, components };
+      }
+    }
+  }
+
+  registerSystem(system) {
+    if (!system || typeof system.run !== 'function' || !Array.isArray(system.reads)) {
+      throw new Error('A system needs reads and run');
+    }
+    this.systems.push(system);
+    return system;
+  }
+
+  tick() {
+    const reports = [];
+    for (const system of this.systems) {
+      reports.push(system.run(this, this.query(system.reads)));
+    }
+    return reports;
+  }
+
+  materializeNodules(formula = this._formula()) {
+    const present = new Set();
+    for (const entity of this.query(['NoduleBinding'])) {
+      present.add(entity.components.NoduleBinding.noduleId);
+    }
+    for (const noduleId of formula.nodules) {
+      if (present.has(noduleId)) continue;
+      const id = this._alloc('nodule');
+      const catalog = NODULE_CATALOG[noduleId] || { inputs: [], outputs: [] };
+      this.setComponent(id, 'SystemTag', { role: 'nodule', noduleId, tags: ['callable'], lessonTwo: 'HELD' });
+      this.setComponent(id, 'NoduleBinding', {
+        noduleId,
+        formulaId: formula.id,
+        callable: true,
+        ports: { inputs: catalog.inputs, outputs: catalog.outputs },
+      });
+    }
+  }
+
+  mutateFormula(patch) {
+    const current = this._formula();
+    const next = applyFormulaMutation(current, patch);
+    this.store('GenesisFormula').set(WORLD_ROOT_ID, next);
+    this._rebuildArchetypes();
+    if (next.spawnRules.autoMaterializeNodules) this.materializeNodules(next);
+    const receipt = this.chain.append({
+      kind: 'genesis.formula.mutate',
+      status: 'recorded',
+      body: {
+        from: current.version,
+        to: next.version,
+        lessonTwo: 'HELD',
+        executionAuthorized: false,
+      },
+    });
+    return { formula: next, receipt };
+  }
+
+  spawnMirrorWorkspace(opts = {}) {
+    if (opts.autoCommit === true || opts.commit === true || opts.delayMs != null) {
+      throw new Error('Preview delay cannot auto-commit or schedule a commit');
+    }
+    const previewId = crypto.randomUUID();
+    const proposedMutation = this._mutationPatch(opts.mutation || {});
+    const staged = {
+      previewId,
+      name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : `mirror-${previewId.slice(0, 8)}`,
+      proposedMutation,
+      status: 'preview',
+      autoCommit: false,
+      committed: false,
+      operator: null,
+      elapsedMs: 0,
+      triggered: false,
+      entityId: null,
+    };
+    this.previews.set(previewId, staged);
+    this.chain.append({
+      kind: 'preview.stage',
+      status: 'held',
+      body: { previewId, autoCommit: false, committed: false, lessonTwo: 'HELD' },
+    });
+    return this._previewView(staged);
+  }
+
+  _preview(previewId) {
+    const staged = this.previews.get(previewId);
+    if (!staged) throw new Error(`Unknown preview: ${previewId}`);
+    return staged;
+  }
+
+  _previewView(staged) {
+    return {
+      previewId: staged.previewId,
+      name: staged.name,
+      status: staged.status,
+      autoCommit: false,
+      committed: staged.committed === true,
+      triggered: false,
+      elapsedMs: staged.elapsedMs,
+      operator: staged.operator,
+      entityId: staged.entityId,
+      proposedMutation: structuredClone(staged.proposedMutation),
+    };
+  }
+
+  _mutationPatch(mutation = {}, base = {}) {
+    const next = { ...base, ...mutation };
+    if (mutation.spawnRules || base.spawnRules) {
+      next.spawnRules = { ...(base.spawnRules || {}), ...(mutation.spawnRules || {}) };
+    }
+    if (next.version != null) next.version = String(next.version);
+    const patch = canonicalize(next);
+    applyFormulaMutation(this._formula(), patch);
+    return patch;
+  }
+
+  editPreview(previewId, mutation = {}) {
+    const staged = this._preview(previewId);
+    if (staged.committed) throw new Error('Committed preview can no longer be edited');
+    staged.proposedMutation = this._mutationPatch(mutation, staged.proposedMutation);
+    staged.status = 'preview';
+    staged.autoCommit = false;
+    staged.committed = false;
+    staged.triggered = false;
+    return this._previewView(staged);
+  }
+
+  elapsePreviewDelay(previewId, ms = 0) {
+    const staged = this._preview(previewId);
+    if (staged.committed) return this._previewView(staged);
+    const elapsed = Number(ms);
+    if (!Number.isFinite(elapsed) || elapsed < 0) throw new Error('Preview delay must be a non-negative duration');
+    staged.elapsedMs += elapsed;
+    staged.status = 'preview';
+    staged.autoCommit = false;
+    staged.committed = false;
+    staged.triggered = false;
+    return this._previewView(staged);
+  }
+
+  replayPreview(previewId) {
+    const staged = this._preview(previewId);
+    if (staged.committed) throw new Error('Replay is for a preview that has not been committed');
+    const consequence = this._consequence(staged);
+    this.chain.append({
+      kind: 'preview.replay',
+      status: 'held',
+      body: {
+        previewId,
+        wouldCommit: consequence.wouldCommit,
+        reason: consequence.reason,
+        autoCommit: false,
+        committed: false,
+        lessonTwo: 'HELD',
+      },
+    });
+    return {
+      ...this._previewView(staged),
+      wouldCommit: consequence.wouldCommit,
+      reason: consequence.reason,
+      snapshot: consequence.snapshot,
+      hostUnchanged: true,
+      executed: false,
+    };
+  }
+
+  _consequence(staged) {
+    const formula = applyFormulaMutation(this._formula(), staged.proposedMutation);
+    const rules = this._formula().spawnRules;
+    if (this.depth + 1 > rules.maxDepth) {
+      return { wouldCommit: false, reason: 'max-depth', snapshot: null };
+    }
+    const children = [...this.query(['NestedWorld'])].length;
+    if (children >= rules.maxChildren) {
+      return { wouldCommit: false, reason: 'max-children', snapshot: null };
+    }
+    const ephemeral = new RecursiveWorld({
+      formula,
+      name: staged.name,
+      depth: this.depth + 1,
+      parentEntityId: null,
+    });
+    return { wouldCommit: true, reason: null, snapshot: ephemeral.inspect() };
+  }
+
+  commitPreview(previewId, { operator } = {}) {
+    const staged = this._preview(previewId);
+    if (staged.autoCommit) throw new Error('Preview delay cannot auto-commit');
+    if (staged.committed) throw new Error('Preview is already committed');
+    if (typeof operator !== 'string' || !operator.trim()) {
+      throw new Error('Explicit operator commit is required');
+    }
+    const consequence = this._consequence(staged);
+    if (!consequence.wouldCommit) {
+      throw new Error(`Recursive spawn bound exceeded: ${consequence.reason}`);
+    }
+    const formula = applyFormulaMutation(this._formula(), staged.proposedMutation);
+    const entityId = this._alloc('mirror-workspace');
+    const child = new RecursiveWorld({
+      formula,
+      name: staged.name,
+      depth: this.depth + 1,
+      parentEntityId: entityId,
+    });
+    this.setComponent(entityId, 'SystemTag', { role: 'mirror-workspace', tags: ['nested'], lessonTwo: 'HELD' });
+    this.setComponent(entityId, 'NestedWorld', { rootId: WORLD_ROOT_ID, world: child });
+    staged.status = 'committed';
+    staged.committed = true;
+    staged.operator = operator.trim();
+    staged.entityId = entityId;
+    staged.triggered = false;
+    staged.autoCommit = false;
+    this.chain.append({
+      kind: 'preview.commit',
+      status: 'recorded',
+      body: {
+        previewId,
+        entityId,
+        operator: staged.operator,
+        autoCommit: false,
+        executionAuthorized: false,
+        lessonTwo: 'HELD',
+      },
+    });
+    return { ...this._previewView(staged), world: child };
+  }
+
+  verifyInvariants() {
+    const checks = [];
+    const push = (name, ok, detail) => checks.push({ name, ok, detail });
+    const formula = this.store('GenesisFormula').get(WORLD_ROOT_ID);
+    const metadata = this.store('WorldMetadata').get(WORLD_ROOT_ID);
+    const archetypes = this.store('ArchetypeTable').get(WORLD_ROOT_ID);
+    const tag = this.store('SystemTag').get(WORLD_ROOT_ID);
+    push('entity-0-present', this.entities.has(WORLD_ROOT_ID), WORLD_ROOT_ID);
+    push('entity-0-genesis-formula', Boolean(formula?.id), formula?.id || null);
+    push('entity-0-world-metadata', metadata?.rootId === WORLD_ROOT_ID && metadata?.depth === this.depth, metadata?.rootId);
+    push('entity-0-archetype-table', Array.isArray(archetypes?.archetypes), archetypes?.archetypes?.length || 0);
+    push('entity-0-system-tag', tag?.role === 'world-root', tag?.role || null);
+    let holdOk = false;
+    try {
+      assertHold(formula?.policy);
+      holdOk = formula?.policy?.lessonTwo === 'HELD' && formula?.policy?.autonomousExecution === 'HELD';
+    } catch {
+      holdOk = false;
+    }
+    push('lesson-two-held', holdOk, formula?.policy?.lessonTwo || null);
+    push(
+      'depth-recorded',
+      Number.isInteger(this.depth) && this.depth >= 0 && Number.isInteger(formula?.spawnRules?.maxDepth),
+      this.depth,
+    );
+
+    const live = new Map();
+    for (const id of this.entities.keys()) {
+      const names = COMPONENT_TYPES.filter((type) => {
+        if (type === 'ArchetypeTable') return id === WORLD_ROOT_ID;
+        return this.store(type).has(id);
+      }).sort();
+      const signature = names.join('+');
+      if (!live.has(signature)) live.set(signature, []);
+      live.get(signature).push(id);
+    }
+    let archetypeOk = Array.isArray(archetypes?.archetypes);
+    if (archetypeOk) {
+      const recorded = new Map(archetypes.archetypes.map((row) => [row.signature, row.entityIds]));
+      archetypeOk = recorded.size === live.size && [...live.entries()].every(([signature, ids]) => {
+        const got = recorded.get(signature);
+        return Array.isArray(got) && got.length === ids.length && got.every((id, index) => id === ids[index]);
+      });
+    }
+    push('archetype-matches-live', archetypeOk, live.size);
+
+    let nestedOk = true;
+    const nestedDetails = [];
+    for (const entity of this.query(['NestedWorld'])) {
+      const nested = entity.components.NestedWorld;
+      const childOk = nested.rootId === WORLD_ROOT_ID
+        && nested.world instanceof RecursiveWorld
+        && nested.world.verifyInvariants().ok;
+      if (!childOk) nestedOk = false;
+      nestedDetails.push(entity.id);
+    }
+    push('nested-worlds-root-id', nestedOk, nestedDetails);
+
+    const bound = new Set(formula?.nodules || []);
+    const seen = new Set();
+    for (const entity of this.query(['NoduleBinding'])) seen.add(entity.components.NoduleBinding.noduleId);
+    const nodulesOk = formula?.spawnRules?.autoMaterializeNodules !== true
+      || (seen.size === bound.size && [...bound].every((id) => seen.has(id)));
+    push('nodules-materialized', nodulesOk, seen.size);
+
+    let previewOk = true;
+    for (const staged of this.previews.values()) {
+      if (staged.autoCommit !== false || staged.triggered !== false) previewOk = false;
+      if (staged.committed && (typeof staged.operator !== 'string' || !staged.operator.trim() || !this.entities.has(staged.entityId))) {
+        previewOk = false;
+      }
+    }
+    push('preview-delay-not-auto-commit', previewOk, this.previews.size);
+
+    return { ok: checks.every((check) => check.ok), checks };
+  }
+
+  inspect() {
+    const components = {};
+    for (const type of ROOT_COMPONENTS) components[type] = structuredClone(this.store(type).get(WORLD_ROOT_ID));
+    const nested = [];
+    for (const entity of this.query(['NestedWorld'])) {
+      nested.push({
+        hostEntityId: entity.id,
+        rootId: entity.components.NestedWorld.rootId,
+        snapshot: entity.components.NestedWorld.world.inspect(),
+      });
+    }
+    const entities = [...this.entities.keys()].map((id) => ({
+      id,
+      components: COMPONENT_TYPES.filter((type) => this.store(type).has(id)),
+    }));
+    return {
+      schema: 'GENESIS-ECS/1',
+      rootId: WORLD_ROOT_ID,
+      depth: this.depth,
+      policy: {
+        lessonTwo: 'HELD',
+        autonomousExecution: 'HELD',
+        executionAuthorized: false,
+      },
+      root: { id: WORLD_ROOT_ID, ...components },
+      invariants: this.verifyInvariants(),
+      entities,
+      nested,
+      previews: [...this.previews.values()].filter((staged) => !staged.committed).map((staged) => this._previewView(staged)),
+    };
+  }
+
+  serialize() {
+    const components = {};
+    for (const type of COMPONENT_TYPES) {
+      components[type] = [];
+      for (const [entityId, data] of this.store(type).entries()) {
+        if (type === 'NestedWorld') {
+          components[type].push({
+            entityId,
+            data: { rootId: data.rootId, world: data.world.serialize() },
+          });
+        } else if (type === 'ArchetypeTable') {
+          continue;
+        } else {
+          components[type].push({ entityId, data });
+        }
+      }
+    }
+    return {
+      schema: 'GENESIS-ECS/1',
+      depth: this.depth,
+      nextId: this.nextId,
+      parentEntityId: this.parentEntityId,
+      entities: [...this.entities.values()].map((entity) => ({ id: entity.id, kind: entity.kind })),
+      components,
+      previews: [...this.previews.values()].filter((staged) => !staged.committed).map((staged) => ({
+        previewId: staged.previewId,
+        name: staged.name,
+        proposedMutation: staged.proposedMutation,
+        elapsedMs: staged.elapsedMs,
+        autoCommit: false,
+        committed: false,
+      })),
+      policy: { lessonTwo: 'HELD', executionAuthorized: false, autonomousExecution: 'HELD' },
+    };
+  }
+
+  _restore(data) {
+    if (data?.schema !== 'GENESIS-ECS/1') throw new Error('Unknown genesis snapshot');
+    this.depth = data.depth;
+    this.parentEntityId = data.parentEntityId ?? null;
+    this.nextId = data.nextId;
+    for (const entity of data.entities) {
+      this.entities.set(entity.id, { id: entity.id, kind: entity.kind, alive: true });
+    }
+    for (const type of COMPONENT_TYPES) {
+      if (type === 'ArchetypeTable' || type === 'NestedWorld') continue;
+      for (const row of data.components[type] || []) this.store(type).set(row.entityId, row.data);
+    }
+    for (const row of data.components.NestedWorld || []) {
+      const child = new RecursiveWorld({ restore: row.data.world });
+      this.store('NestedWorld').set(row.entityId, { rootId: WORLD_ROOT_ID, world: child });
+    }
+    this._rebuildArchetypes();
+    for (const preview of data.previews || []) {
+      this.previews.set(preview.previewId, {
+        previewId: preview.previewId,
+        name: preview.name,
+        proposedMutation: preview.proposedMutation,
+        status: 'preview',
+        autoCommit: false,
+        committed: false,
+        operator: null,
+        elapsedMs: preview.elapsedMs || 0,
+        triggered: false,
+        entityId: null,
+      });
+    }
+    this.registerSystem(createSelfInspectionSystem());
+  }
+
+  static deserialize(data) {
+    return new RecursiveWorld({ restore: data });
+  }
+}
+
+export function createGenesisWorld(opts) {
+  return new RecursiveWorld(opts);
+}
+
+export function spawnMirrorWorkspace(world, opts) {
+  return world.spawnMirrorWorkspace(opts);
+}
+
+export function inspect(world) {
+  return world.inspect();
+}

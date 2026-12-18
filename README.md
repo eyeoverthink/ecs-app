@@ -15,6 +15,10 @@ npx @eyeoverthink/ecs-app
   - `mcp`: stdio JSON-RPC 2.0 MCP server (`npx -y @eyeoverthink/ecs-app mcp`) exposing 5 tools for Claude Code, Codex, and Cursor
   - `helpAgent`: live ECS-schema-aware in-app assistant
 
+## Architecture
+
+The genesis-rooted runtime and the 9-nodule MERN + PostgreSQL retro workplace are specified in [docs/NODULAR_MERN_PG_GENESIS_SPEC.md](docs/NODULAR_MERN_PG_GENESIS_SPEC.md). Entity 0 carries the formula. Mirror workspaces stay in preview until an operator commits. Lesson Two and autonomous execution stay held.
+
 ## Test
 
 ```bash
